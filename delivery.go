@@ -180,7 +180,7 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 		return err
 	}
 	if next == "open" && !resolved {
-		s.queueInvestigation(key, chat, route, current.Parent, f, received)
+		s.rememberIncident(ctx, chat, route, current.Parent, f, received)
 	}
 	return nil
 }

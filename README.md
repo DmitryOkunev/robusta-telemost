@@ -58,9 +58,9 @@ The integration script starts a disposable Valkey Cluster and uses a local HTTP 
 
 [Robusta webhook documentation](https://docs.robusta.dev/master/configuration/sinks/webhook.html) · [Telemost galleries](https://yandex.ru/dev/messenger/doc/ru/api-requests/message-send-gallery) · [Telemost reactions](https://yandex.ru/dev/messenger/doc/ru/api-requests/message-send-reaction)
 
-## Optional HolmesGPT thread analysis
+## Optional on-demand HolmesGPT analysis
 
-After a new firing card and its reaction are confirmed, the service can ask a standalone HolmesGPT `POST /api/chat` for a short analysis and post it in that thread. The model and provider credentials belong to Holmes. Set `HOLMES_CONFIG` to a YAML block in the delivery service values. List namespaces that share the same route, cluster and data sources together. Each namespace is also the expected value of the alert label `observability_profile`.
+Send `/issuedebug` in the thread of an alert card or reply to the card with that command in its chat. The bot polls Messenger for commands and sends the HolmesGPT result in the original alert thread. Firing alerts only retain the investigation context. New cards on configured routes can be investigated for 30 days, including after they resolve. The investigation uses the alert window. The model and provider credentials belong to Holmes. Set `HOLMES_CONFIG` to a YAML block in the delivery service values. List namespaces that share the same route, cluster and data sources together. Each namespace is also the expected value of the alert label `observability_profile`.
 
 ```yaml
 env:
@@ -90,4 +90,4 @@ Every routed firing alert in a configured profile qualifies, including alerts wi
 
 For interactive investigation, configure the native Holmes HTTP toolset with the sink host, method `POST`, and paths `/v1/observability/logs`, `/v1/observability/names`, and `/v1/observability/metrics`. Set its `config.extra_headers.X-Holmes-Query-Key` to `{{ request_context.headers['X-Holmes-Query-Key'] }}`. Each operation accepts a JSON object with a single `query` string for a LogsQL row filter, metric selector or MetricsQL expression respectively. The service issues a short-lived key for each investigation, selects the configured sources, and adds cluster and namespace filters on the backend. Raw log excerpts and metric results returned by these tools enter the model context.
 
-Analysis is best effort. One background worker processes up to 128 waiting jobs. A restart loses outstanding analysis jobs; ordinary alert and resolution delivery keep their existing Valkey semantics. The worker checks incident state before querying Holmes and again before posting. Check `telemost_holmes_investigations_total` for queue overflow, lookup failures and delivery outcomes. An empty configuration or `{"enabled":false}` disables analysis.
+Command handling requires Messenger polling to be enabled for the bot. A bot with a configured Messenger webhook does not receive new updates through polling. The bot accepts commands only for recorded cards in configured chats, rechecks the stored alert scope before querying Holmes, and deduplicates Messenger updates in Valkey. Check `telemost_holmes_investigations_total` for analysis and delivery outcomes. An empty configuration or `{"enabled":false}` disables command polling and analysis.
