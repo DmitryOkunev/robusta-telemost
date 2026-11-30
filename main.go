@@ -167,7 +167,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if holmes != nil {
-		go s.runInvestigations(ctx)
+		go s.pollCommands(ctx, routes)
 	}
 	done := make(chan struct{})
 	go func() {

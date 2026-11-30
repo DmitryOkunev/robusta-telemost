@@ -24,7 +24,6 @@ func TestHolmesThread(t *testing.T) {
 	started := make(chan struct{})
 	var gateway http.Handler
 	var accessKey string
-	release := make(chan struct{})
 	posted := make(chan int64, 2)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -62,8 +61,12 @@ func TestHolmesThread(t *testing.T) {
 			if err := json.Unmarshal([]byte(req.Ask), &e); err != nil || e.Alert != "NewUnconfiguredRule" || e.Description != "CPU is high" || e.Logs == nil || e.Logs.Errors != 2 || len(e.Graphs) != 1 || e.Graphs[0].Max != 1 || strings.Contains(req.Ask, "PRIVATE") {
 				t.Error("unexpected evidence", req.Ask)
 			}
-			<-release
 			fmt.Fprint(w, `{"analysis":"Проверить метрику"}`)
+		case "/bot/v1/messages/getUpdates/":
+			if r.Method != http.MethodGet || r.URL.Query().Get("offset") != "0" || r.Header.Get("Authorization") != "OAuth x" {
+				t.Error("unexpected poll request")
+			}
+			fmt.Fprintf(w, `{"updates":[{"update_id":900,"timestamp":%d,"text":"/issuedebug","chat":{"id":"101/0/test_20"}}]}`, time.Now().Unix())
 		case "/bot/v1/messages/sendGallery/":
 			fmt.Fprint(w, `{"ok":true,"message_id":20,"images":[{"file_id":"f","width":10,"height":10}]}`)
 		case "/bot/v1/messages/sendText/":
@@ -72,7 +75,7 @@ func TestHolmesThread(t *testing.T) {
 				Text   string
 			}
 			json.NewDecoder(r.Body).Decode(&v)
-			if !strings.Contains(v.Text, "HolmesGPT") {
+			if v.Text != "Проверить метрику" {
 				t.Error(v.Text)
 			}
 			posted <- v.Thread
@@ -104,38 +107,52 @@ func TestHolmesThread(t *testing.T) {
 	f.Subject.Namespace = "sample-dev"
 	f.Subject.Labels = map[string]string{"alertname": "NewUnconfiguredRule", "cluster": "one", "namespace": "sample-dev", "observability_profile": "sample-dev", "pod": "pod1"}
 	f.Enrichments[0].Blocks[0].Graph.Data.Series[0].Metric = map[string]string{"job": "CPU"}
-	s.queueInvestigation("k", "c", "prod", 20, f, time.Now())
-	if len(h.jobs) != 0 {
-		t.Fatal("cross-route job")
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go s.runInvestigations(ctx)
-	if err = s.deliver(ctx, "chat", "dev", f, time.Now()); err != nil {
+	ctx := context.Background()
+	routes := map[string]string{"dev": "1/0/test"}
+	if err = s.deliver(ctx, routes["dev"], "dev", f, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case <-started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("no investigation")
+		t.Fatal("firing must not start an investigation")
+	default:
 	}
-	if err = s.deliver(ctx, "chat", "dev", f, time.Now()); err != nil || len(h.jobs) != 0 {
-		t.Fatal("duplicate job", err)
+	updates, err := s.bot.updates(ctx, 0)
+	if err != nil || len(updates) != 1 {
+		t.Fatal(updates, err)
 	}
-	close(release)
+	update := updates[0]
+	other := update
+	other.Chat.ID = "101/0/other_20"
+	if err = s.handleCommand(ctx, routes, other, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+		t.Fatal("command from an unconfigured chat was accepted")
+	default:
+	}
+	for range 2 {
+		if err = s.handleCommand(ctx, routes, update, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	select {
 	case id := <-posted:
 		if id != 20 {
 			t.Fatal("wrong thread", id)
 		}
-	case <-time.After(3 * time.Second):
+	default:
 		t.Fatal("no analysis")
+	}
+	if len(posted) != 0 {
+		t.Fatal("duplicate analysis")
 	}
 }
 
 func TestAllProfileAlerts(t *testing.T) {
 	cfg := summarySettings{Profiles: map[string]summaryProfile{"demo-dev": {Route: "dev", Cluster: "one", Namespace: "demo-dev"}}}
-	h := &holmesWorker{config: holmesConfig{Profiles: map[string]logSource{"demo-dev": {}}, ContextLabels: []string{"market_id", "source_id", "deployment", "reason", "job"}}, jobs: make(chan investigation, 1)}
+	h := &holmesWorker{config: holmesConfig{Profiles: map[string]logSource{"demo-dev": {}}, ContextLabels: []string{"market_id", "source_id", "deployment", "reason", "job"}}}
 	s := service{holmes: h, summary: cfg}
 	f := sample(t)
 	f.Title = "No quotes"
@@ -146,14 +163,11 @@ func TestAllProfileAlerts(t *testing.T) {
 	f.Enrichments = nil
 	collect := func() incidentEvidence {
 		t.Helper()
-		s.queueInvestigation("key", "chat", "dev", 7, f, time.Now())
-		select {
-		case j := <-h.jobs:
-			return j.evidence
-		default:
-			t.Fatal("expected investigation")
-			return incidentEvidence{}
+		incident, ok := s.captureIncident("dev", f, time.Now())
+		if !ok {
+			t.Fatal("expected investigation context")
 		}
+		return incident.Evidence
 	}
 	e := collect()
 	if e.Alert != "FutureQuoteRule" || e.Title != "No quotes" || e.Description != "Quotes are missing. See [URL]" || e.Severity != "HIGH" || e.Labels["market_id"] != "X_Y" || len(e.Labels) != 1 || len(e.Graphs) != 0 {
@@ -180,8 +194,7 @@ func TestAllProfileAlerts(t *testing.T) {
 		t.Fatal("unexpected label in evidence")
 	}
 	f.Subject.Labels["namespace"] = "demo-prod"
-	s.queueInvestigation("k", "chat", "dev", 7, f, time.Now())
-	if len(h.jobs) != 0 {
+	if _, ok := s.captureIncident("dev", f, time.Now()); ok {
 		t.Fatal("mismatched namespace accepted")
 	}
 }
