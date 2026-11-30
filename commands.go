@@ -12,10 +12,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/redis/go-redis/v9"
 )
 
 const commandRetention = 30 * 24 * time.Hour
+
+var commandPolls = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "telemost_command_polls_total", Help: "Bot API polling results.",
+}, []string{"result"})
 
 type botUpdate struct {
 	ID        int64  `json:"update_id"`
@@ -28,6 +34,37 @@ type botUpdate struct {
 	Reply struct {
 		MessageID int64 `json:"message_id"`
 	} `json:"reply_to_message"`
+}
+
+// A configured webhook disables polling even if the bot can send alert cards.
+func (b bot) checkPollingMode(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.base+"/bot/v1/self/get", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "OAuth "+b.token)
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("bot info returned HTTP %d", resp.StatusCode)
+	}
+	var info struct {
+		OK         bool
+		WebhookURL string `json:"webhook_url"`
+	}
+	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&info); err != nil {
+		return err
+	}
+	if !info.OK {
+		return errors.New("bot info returned ok=false")
+	}
+	if info.WebhookURL != "" {
+		return errors.New("bot has a webhook configured; getUpdates cannot receive commands")
+	}
+	return nil
 }
 
 func (b bot) updates(ctx context.Context, offset int64) ([]botUpdate, error) {
@@ -46,10 +83,14 @@ func (b bot) updates(ctx context.Context, offset int64) ([]botUpdate, error) {
 		return nil, fmt.Errorf("getUpdates returned HTTP %d", resp.StatusCode)
 	}
 	var result struct {
+		OK      *bool       `json:"ok"`
 		Updates []botUpdate `json:"updates"`
 	}
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&result); err != nil {
 		return nil, err
+	}
+	if result.OK != nil && !*result.OK {
+		return nil, errors.New("getUpdates returned ok=false")
 	}
 	if result.Updates == nil {
 		return nil, errors.New("getUpdates response missing updates")
@@ -91,19 +132,27 @@ func (s *service) rememberIncident(ctx context.Context, chat, route string, pare
 	}
 	if err != nil {
 		log.Printf("could not retain investigation context: %v", err)
+	} else {
+		log.Printf("issuedebug parent=%d context stored", parent)
 	}
 }
 
 func (s *service) handleCommand(ctx context.Context, routes map[string]string, u botUpdate, now time.Time) error {
-	if u.ID <= 0 || strings.TrimSpace(u.Text) != "/issuedebug" || time.Unix(u.Timestamp, 0).Before(now.Add(-10*time.Minute)) {
+	if strings.TrimSpace(u.Text) != "/issuedebug" {
+		return nil
+	}
+	if u.ID <= 0 || time.Unix(u.Timestamp, 0).Before(now.Add(-10*time.Minute)) {
+		log.Printf("issuedebug update=%d ignored: invalid ID or stale timestamp", u.ID)
 		return nil
 	}
 	chat, parent := u.target(routes)
 	if chat == "" || parent <= 0 {
+		log.Printf("issuedebug update=%d ignored: unknown chat or missing parent (thread_id=%d reply_id=%d)", u.ID, u.ThreadID, u.Reply.MessageID)
 		return nil
 	}
 	value, err := s.db.Get(ctx, contextKey(chat, parent)).Result()
 	if errors.Is(err, redis.Nil) {
+		log.Printf("issuedebug update=%d parent=%d ignored: no stored alert context", u.ID, parent)
 		return nil
 	}
 	if err != nil {
@@ -117,6 +166,7 @@ func (s *service) handleCommand(ctx context.Context, routes map[string]string, u
 	source, enabled := s.holmes.config.Profiles[incident.Profile]
 	if !enabled || routes[incident.Route] != chat || profile.Route != incident.Route ||
 		profile.Cluster != incident.Evidence.Cluster || profile.Namespace != incident.Evidence.Namespace {
+		log.Printf("issuedebug update=%d parent=%d ignored: profile mismatch", u.ID, parent)
 		return nil
 	}
 	// Reserve the update before calling Holmes so a replay cannot post a duplicate.
@@ -125,25 +175,32 @@ func (s *service) handleCommand(ctx context.Context, routes map[string]string, u
 	if err != nil || !acquired {
 		return err
 	}
+	log.Printf("issuedebug update=%d parent=%d starting investigation", u.ID, parent)
 	job, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	result, err := s.investigate(job, investigation{
 		profile: incident.Profile, chat: chat, parent: parent, source: source, evidence: incident.Evidence,
 	})
 	investigations.WithLabelValues(result).Inc()
-	if err != nil {
-		log.Printf("issuedebug %s: %v", result, err)
-	}
+	log.Printf("issuedebug update=%d parent=%d result=%s err=%v", u.ID, parent, result, err)
 	return nil
 }
 
 func (s *service) pollCommands(ctx context.Context, routes map[string]string) {
+	if err := s.bot.checkPollingMode(ctx); err != nil {
+		log.Printf("issuedebug polling mode: %v", err)
+	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	var offset int64
 	for {
 		updates, err := s.bot.updates(ctx, offset)
 		if err == nil {
+			if len(updates) == 0 {
+				commandPolls.WithLabelValues("empty").Inc()
+			} else {
+				commandPolls.WithLabelValues("updates").Inc()
+			}
 			for _, update := range updates {
 				if err = s.handleCommand(ctx, routes, update, time.Now()); err != nil {
 					break
@@ -152,6 +209,7 @@ func (s *service) pollCommands(ctx context.Context, routes map[string]string) {
 			}
 		}
 		if err != nil && ctx.Err() == nil {
+			commandPolls.WithLabelValues("error").Inc()
 			log.Printf("issuedebug polling failed: %v", err)
 		}
 		select {

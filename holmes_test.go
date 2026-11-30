@@ -62,6 +62,8 @@ func TestHolmesThread(t *testing.T) {
 				t.Error("unexpected evidence", req.Ask)
 			}
 			fmt.Fprint(w, `{"analysis":"Проверить метрику"}`)
+		case "/bot/v1/self/get":
+			fmt.Fprint(w, `{"ok": true}`)
 		case "/bot/v1/messages/getUpdates/":
 			if r.Method != http.MethodGet || r.URL.Query().Get("offset") != "0" || r.Header.Get("Authorization") != "OAuth x" {
 				t.Error("unexpected poll request")
