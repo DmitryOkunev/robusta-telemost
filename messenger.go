@@ -91,9 +91,6 @@ func (b bot) publish(ctx context.Context, chat, text string, thread int64, image
 	if thread != 0 {
 		fields["thread_id"] = strconv.FormatInt(thread, 10)
 	}
-	if len(keyboard) > 0 {
-		fields["suggest_buttons"] = string(keyboard)
-	}
 	for k, v := range fields {
 		if err := w.WriteField(k, v); err != nil {
 			return botResponse{}, err
@@ -128,8 +125,8 @@ func (b bot) publish(ctx context.Context, chat, text string, thread int64, image
 	return response, err
 }
 
-func (b bot) editParent(ctx context.Context, chat string, parent state) error {
-	msg := map[string]any{"chat_id": chat, "message_id": parent.Parent, "text": parent.ResolvedCaption, "disable_notification": true}
+func (b bot) editParent(ctx context.Context, chat string, parent state, caption string) error {
+	msg := map[string]any{"chat_id": chat, "message_id": parent.Parent, "text": caption, "disable_notification": true}
 	if len(parent.Keyboard) > 0 {
 		msg["suggest_buttons"] = parent.Keyboard
 	}

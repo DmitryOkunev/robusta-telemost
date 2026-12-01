@@ -27,6 +27,7 @@ func checkHolmesThread(t *testing.T, mode string) {
 	db := redis.NewClusterClient(&redis.ClusterOptions{Addrs: []string{addr}, Username: os.Getenv("TEST_VALKEY_USER"), Password: os.Getenv("TEST_VALKEY_PASSWORD"), Protocol: 2, DisableIdentity: true})
 	defer db.Close()
 	started := make(chan struct{})
+	acknowledged := make(chan struct{}, 1)
 	var gateway http.Handler
 	var accessKey string
 	posted := make(chan int64, 2)
@@ -44,6 +45,9 @@ func checkHolmesThread(t *testing.T, mode string) {
 			}
 			fmt.Fprint(w, `{"status":"success","data":{"resultType":"matrix","result":[]}}`)
 		case "/api/chat":
+			if len(acknowledged) != 1 {
+				t.Error("analysis started before its acknowledgement")
+			}
 			accessKey = r.Header.Get("X-Holmes-Query-Key")
 			query := httptest.NewRequest("POST", "/v1/observability/metrics", strings.NewReader(`{"query":"up"}`))
 			query.Header.Set("X-Holmes-Query-Key", accessKey)
@@ -82,9 +86,22 @@ func checkHolmesThread(t *testing.T, mode string) {
 				fmt.Fprintf(w, `{"updates":[{"update_id":%d,"timestamp":%d,"text":"/issuedebug","chat":{"id":"101/0/test_20"}}]}`, time.Now().UnixNano(), time.Now().Unix())
 			}
 		case "/bot/v1/messages/sendGallery/":
+			if r.FormValue("suggest_buttons") != "" {
+				t.Error("button row in PNG upload")
+			}
+			fmt.Fprint(w, `{"ok":true,"message_id":20,"images":[{"file_id":"f","width":10,"height":10}]}`)
+		case "/bot/v1/messages/shareGallery/":
+			var edit struct {
+				ID       int64           `json:"message_id"`
+				Keyboard json.RawMessage `json:"suggest_buttons"`
+				Images   []galleryImage
+			}
+			if err := json.NewDecoder(r.Body).Decode(&edit); err != nil || edit.ID != 20 || len(edit.Images) != 1 || edit.Images[0].FileID != "f" {
+				t.Error("invalid gallery edit", err)
+			}
 			if mode == "button" {
 				var keyboard struct{ Buttons [][]cardButton }
-				if err := json.Unmarshal([]byte(r.FormValue("suggest_buttons")), &keyboard); err != nil || len(keyboard.Buttons) != 1 || len(keyboard.Buttons[0]) != 3 {
+				if err := json.Unmarshal(edit.Keyboard, &keyboard); err != nil || len(keyboard.Buttons) != 1 || len(keyboard.Buttons[0]) != 3 {
 					t.Error("missing button row", err)
 					buttons <- directive{}
 				} else {
@@ -102,6 +119,18 @@ func checkHolmesThread(t *testing.T, mode string) {
 				Text   string
 			}
 			json.NewDecoder(r.Body).Decode(&v)
+			if v.Thread != 20 {
+				t.Error("unexpected reply thread", v.Thread)
+			}
+			if v.Text == analysisAcknowledgement {
+				select {
+				case acknowledged <- struct{}{}:
+				default:
+					t.Error("duplicate acknowledgement")
+				}
+				fmt.Fprint(w, `{"ok":true,"message_id":21}`)
+				return
+			}
 			if v.Text != "Проверить метрику" {
 				t.Error(v.Text)
 			}
