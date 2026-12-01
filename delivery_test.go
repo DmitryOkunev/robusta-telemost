@@ -292,7 +292,7 @@ func TestEditTextParent(t *testing.T) {
 	}))
 	defer api.Close()
 	b := bot{api.URL, "fixture", api.Client()}
-	if err := b.editParent(context.Background(), "chat", state{Parent: id, ResolvedCaption: "✅ resolved · test"}); err != nil {
+	if err := b.editParent(context.Background(), "chat", state{Parent: id}, "✅ resolved · test"); err != nil {
 		t.Fatal(err)
 	}
 }

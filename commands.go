@@ -18,6 +18,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+const analysisAcknowledgement = "⏳ Запрос на ИИ-анализ отправлен."
+
 const commandRetention = 30 * 24 * time.Hour
 
 var commandPolls = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -216,6 +218,10 @@ func (s *service) handleCommand(ctx context.Context, routes map[string]string, u
 	acquired, err := s.db.SetNX(ctx, key, "1", commandRetention).Result()
 	if err != nil || !acquired {
 		return err
+	}
+	// A failed acknowledgement must not prevent the requested investigation.
+	if _, err := s.bot.publish(ctx, chat, analysisAcknowledgement, parent, nil, nil); err != nil {
+		log.Printf("issuedebug update=%d parent=%d acknowledgement failed: %v", u.ID, parent, err)
 	}
 	log.Printf("issuedebug update=%d parent=%d starting investigation", u.ID, parent)
 	job, cancel := context.WithTimeout(ctx, 2*time.Minute)

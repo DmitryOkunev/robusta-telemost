@@ -136,9 +136,15 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 		if err = s.swap(ctx, key, current, claim); err != nil {
 			return err
 		}
-		response, err := s.bot.publish(ctx, chat, limitMessage(caption), current.Parent, imgs, keyboard)
+		// sendGallery accepts the PNG upload. Attach interactive controls with a
+		// JSON edit once the parent ID and image references are durable.
+		sendCaption, sendKeyboard := limitMessage(caption), keyboard
+		if len(imgs) > 0 {
+			sendCaption, sendKeyboard = baseCaption, nil
+		}
+		response, err := s.bot.publish(ctx, chat, sendCaption, current.Parent, imgs, sendKeyboard)
 		var rejected rejection
-		if len(keyboard) > 0 && errors.As(err, &rejected) && rejected.status == 400 {
+		if len(sendKeyboard) > 0 && errors.As(err, &rejected) && (rejected.status == 400 || rejected.status == 415) {
 			log.Printf("button row rejected; publishing original alert caption")
 			keyboard = nil
 			response, err = s.bot.publish(ctx, chat, baseCaption, current.Parent, imgs, nil)
@@ -177,11 +183,29 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 		if err = s.rememberIncident(ctx, chat, route, current.Parent, f, received); err != nil {
 			return err
 		}
+		if len(current.Images) > 0 && len(current.Keyboard) > 0 {
+			caption, _ := analysisKeyboard(f, f.message(false, s.projectLabels), fmt.Sprintf("%x", digest))
+			if err := s.bot.editParent(ctx, chat, current, limitMessage(caption)); err != nil {
+				var rejected rejection
+				if !errors.As(err, &rejected) || (rejected.status != 400 && rejected.status != 415) {
+					return err
+				}
+				// The original gallery already includes the dashboard links.
+				log.Printf("gallery buttons rejected: %v", err)
+				plain := current
+				plain.Keyboard, plain.ButtonChat = nil, ""
+				plain.ResolvedCaption = limitMessage(f.message(true, s.projectLabels))
+				if err := s.swap(ctx, key, current, plain); err != nil {
+					return err
+				}
+				current = plain
+			}
+		}
 	}
 	// Version 0.1 stored only the parent ID. Preserve its existing gallery
 	// when the original attachment references are unavailable.
 	if current.Phase == "reply_sent" && current.ResolvedCaption != "" {
-		if err = s.bot.editParent(ctx, chat, current); err != nil {
+		if err = s.bot.editParent(ctx, chat, current, current.ResolvedCaption); err != nil {
 			return err
 		}
 		edited := state{ButtonChat: current.ButtonChat, Phase: "parent_edited", Parent: current.Parent, PublishedMillis: current.PublishedMillis}
