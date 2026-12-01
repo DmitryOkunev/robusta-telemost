@@ -60,7 +60,7 @@ The integration script starts a disposable Valkey Cluster and uses a local HTTP 
 
 ## Optional on-demand HolmesGPT analysis
 
-Send `/issuedebug` in the thread of an alert card or reply to the card with that command in its chat. The bot polls Messenger for commands and sends the HolmesGPT result in the original alert thread. Firing alerts only retain the investigation context. New cards on configured routes can be investigated for 30 days, including after they resolve. The investigation uses the alert window. The model and provider credentials belong to Holmes. Set `HOLMES_CONFIG` to a YAML block in the delivery service values. List namespaces that share the same route, cluster and data sources together. Each namespace is also the expected value of the alert label `observability_profile`.
+Press **ИИ Анализ** under the alert card. The bot receives a silent server action and posts the HolmesGPT result in the original thread. When the caption contains the configured graph and logs links, all three buttons appear in one row. The `/issuedebug` command is also accepted in alert threads. Firing alerts only retain the investigation context. New cards on configured routes can be investigated for 30 days, including after they resolve. The investigation uses the alert window. The model and provider credentials belong to Holmes. Set `HOLMES_CONFIG` to a YAML block in the delivery service values. List namespaces that share the same route, cluster and data sources together. Each namespace is also the expected value of the alert label `observability_profile`.
 
 ```yaml
 env:
