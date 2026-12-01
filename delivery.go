@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -23,9 +24,11 @@ return 1`
 type state struct {
 	Phase           string
 	Parent          int64
-	ResolvedCaption string         `json:",omitempty"`
-	Images          []galleryImage `json:",omitempty"`
-	PublishedMillis int64          `json:",omitempty"`
+	ResolvedCaption string          `json:",omitempty"`
+	Images          []galleryImage  `json:",omitempty"`
+	ButtonChat      string          `json:",omitempty"`
+	Keyboard        json.RawMessage `json:",omitempty"`
+	PublishedMillis int64           `json:",omitempty"`
 }
 type service struct {
 	sources                          map[string]projectSource
@@ -121,12 +124,26 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 		}
 		claim := current
 		claim.Phase = phase
+		caption := withSummary(f.message(resolved, s.projectLabels), details)
+		baseCaption := limitMessage(caption)
+		var keyboard json.RawMessage
+		if !resolved {
+			if _, eligible := s.captureIncident(route, f, received); eligible {
+				claim.ButtonChat = chat
+				caption, keyboard = analysisKeyboard(f, caption, fmt.Sprintf("%x", digest))
+			}
+		}
 		if err = s.swap(ctx, key, current, claim); err != nil {
 			return err
 		}
-		response, err := s.bot.publish(ctx, chat, withSummary(f.message(resolved, s.projectLabels), details), current.Parent, imgs)
+		response, err := s.bot.publish(ctx, chat, limitMessage(caption), current.Parent, imgs, keyboard)
+		var rejected rejection
+		if len(keyboard) > 0 && errors.As(err, &rejected) && rejected.status == 400 {
+			log.Printf("button row rejected; publishing original alert caption")
+			keyboard = nil
+			response, err = s.bot.publish(ctx, chat, baseCaption, current.Parent, imgs, nil)
+		}
 		if err != nil {
-			var rejected rejection
 			if errors.As(err, &rejected) {
 				if restoreErr := s.swap(ctx, key, claim, current); restoreErr != nil {
 					return errors.Join(err, restoreErr)
@@ -145,11 +162,21 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 			posted.Parent = response.MessageID
 			posted.Images = response.Images
 			posted.ResolvedCaption = f.message(true, s.projectLabels)
+			if len(keyboard) > 0 {
+				posted.ButtonChat = chat
+				posted.ResolvedCaption, posted.Keyboard = analysisKeyboard(f, posted.ResolvedCaption, fmt.Sprintf("%x", digest))
+			}
+			posted.ResolvedCaption = limitMessage(posted.ResolvedCaption)
 		}
 		if err = s.swap(ctx, key, claim, posted); err != nil {
 			return err
 		}
 		current = posted
+	}
+	if current.Phase == "root_sent" && !resolved {
+		if err = s.rememberIncident(ctx, chat, route, current.Parent, f, received); err != nil {
+			return err
+		}
 	}
 	// Version 0.1 stored only the parent ID. Preserve its existing gallery
 	// when the original attachment references are unavailable.
@@ -157,7 +184,7 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 		if err = s.bot.editParent(ctx, chat, current); err != nil {
 			return err
 		}
-		edited := state{Phase: "parent_edited", Parent: current.Parent, PublishedMillis: current.PublishedMillis}
+		edited := state{ButtonChat: current.ButtonChat, Phase: "parent_edited", Parent: current.Parent, PublishedMillis: current.PublishedMillis}
 		if err = s.swap(ctx, key, current, edited); err != nil {
 			return err
 		}
@@ -178,9 +205,6 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 	updated.Phase = next
 	if err := s.swap(ctx, key, current, updated); err != nil {
 		return err
-	}
-	if next == "open" && !resolved {
-		s.rememberIncident(ctx, chat, route, current.Parent, f, received)
 	}
 	return nil
 }

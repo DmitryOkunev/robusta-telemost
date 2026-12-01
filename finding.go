@@ -88,7 +88,7 @@ func (f finding) message(resolved bool, labels map[string]string) string {
 			}
 		}
 	}
-	return limitMessage(robustaLink.ReplaceAllString(strings.Join(lines, "\n"), "[$2]($1)"))
+	return robustaLink.ReplaceAllString(strings.Join(lines, "\n"), "[$2]($1)")
 }
 func limitMessage(s string) string {
 	text := []rune(s)

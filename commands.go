@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,11 +25,18 @@ var commandPolls = promauto.NewCounterVec(prometheus.CounterOpts{
 }, []string{"result"})
 
 type botUpdate struct {
-	ID        int64  `json:"update_id"`
-	Timestamp int64  `json:"timestamp"`
-	Text      string `json:"text"`
-	ThreadID  int64  `json:"thread_id"`
-	Chat      struct {
+	ID         int64  `json:"update_id"`
+	Timestamp  int64  `json:"timestamp"`
+	Text       string `json:"text"`
+	BotRequest *struct {
+		Action struct {
+			Name    string          `json:"name"`
+			Payload json.RawMessage `json:"payload"`
+		} `json:"server_action"`
+		Errors []json.RawMessage `json:"errors"`
+	} `json:"bot_request"`
+	ThreadID int64 `json:"thread_id"`
+	Chat     struct {
 		ID string `json:"id"`
 	} `json:"chat"`
 	Reply struct {
@@ -121,24 +129,25 @@ func contextKey(chat string, parent int64) string {
 	return fmt.Sprintf("telemost:issuedebug:incident:%s:%d", chat, parent)
 }
 
-func (s *service) rememberIncident(ctx context.Context, chat, route string, parent int64, f finding, received time.Time) {
+func (s *service) rememberIncident(ctx context.Context, chat, route string, parent int64, f finding, received time.Time) error {
 	ev, ok := s.captureIncident(route, f, received)
 	if !ok {
-		return
+		return nil
 	}
 	value, err := json.Marshal(ev)
 	if err == nil {
 		err = s.db.Set(ctx, contextKey(chat, parent), value, commandRetention).Err()
 	}
-	if err != nil {
-		log.Printf("could not retain investigation context: %v", err)
-	} else {
-		log.Printf("issuedebug parent=%d context stored", parent)
-	}
+	return err
 }
 
 func (s *service) handleCommand(ctx context.Context, routes map[string]string, u botUpdate, now time.Time) error {
-	if strings.TrimSpace(u.Text) != "/issuedebug" {
+	button := u.BotRequest != nil
+	if button {
+		if len(u.BotRequest.Errors) > 0 || u.BotRequest.Action.Name != analyzeAction {
+			return nil
+		}
+	} else if strings.TrimSpace(u.Text) != "/issuedebug" {
 		return nil
 	}
 	if u.ID <= 0 || time.Unix(u.Timestamp, 0).Before(now.Add(-10*time.Minute)) {
@@ -146,12 +155,45 @@ func (s *service) handleCommand(ctx context.Context, routes map[string]string, u
 		return nil
 	}
 	chat, parent := u.target(routes)
+	waitingForContext := false
+	if button && chat != "" {
+		var payload analysisPayload
+		if json.Unmarshal(u.BotRequest.Action.Payload, &payload) != nil || len(payload.Incident) != 64 {
+			return nil
+		}
+		id := payload.Incident
+		if _, err := hex.DecodeString(id); err != nil {
+			return nil
+		}
+		raw, err := s.db.Get(ctx, "telemost:incident:"+id).Bytes()
+		if errors.Is(err, redis.Nil) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var card state
+		if err = json.Unmarshal(raw, &card); err != nil {
+			return err
+		}
+		if card.ButtonChat == chat && card.Phase == "sending_root" {
+			return errConflict
+		}
+		waitingForContext = card.Phase == "root_sent"
+		if card.ButtonChat != chat || (parent != 0 && parent != card.Parent) {
+			return nil
+		}
+		parent = card.Parent
+	}
 	if chat == "" || parent <= 0 {
 		log.Printf("issuedebug update=%d ignored: unknown chat or missing parent (thread_id=%d reply_id=%d)", u.ID, u.ThreadID, u.Reply.MessageID)
 		return nil
 	}
 	value, err := s.db.Get(ctx, contextKey(chat, parent)).Result()
 	if errors.Is(err, redis.Nil) {
+		if waitingForContext {
+			return errConflict
+		}
 		log.Printf("issuedebug update=%d parent=%d ignored: no stored alert context", u.ID, parent)
 		return nil
 	}

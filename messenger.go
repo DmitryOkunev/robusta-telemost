@@ -70,9 +70,12 @@ func (b bot) call(ctx context.Context, method, contentType string, body io.Reade
 	return result, nil
 }
 
-func (b bot) publish(ctx context.Context, chat, text string, thread int64, images [][]byte) (botResponse, error) {
+func (b bot) publish(ctx context.Context, chat, text string, thread int64, images [][]byte, keyboard json.RawMessage) (botResponse, error) {
 	if len(images) == 0 {
 		msg := map[string]any{"chat_id": chat, "text": text, "disable_notification": true, "disable_preview": true}
+		if len(keyboard) > 0 {
+			msg["suggest_buttons"] = keyboard
+		}
 		if thread != 0 {
 			msg["thread_id"] = thread
 		}
@@ -87,6 +90,9 @@ func (b bot) publish(ctx context.Context, chat, text string, thread int64, image
 	fields := map[string]string{"chat_id": chat, "text": text, "disable_notification": "true"}
 	if thread != 0 {
 		fields["thread_id"] = strconv.FormatInt(thread, 10)
+	}
+	if len(keyboard) > 0 {
+		fields["suggest_buttons"] = string(keyboard)
 	}
 	for k, v := range fields {
 		if err := w.WriteField(k, v); err != nil {
@@ -124,6 +130,9 @@ func (b bot) publish(ctx context.Context, chat, text string, thread int64, image
 
 func (b bot) editParent(ctx context.Context, chat string, parent state) error {
 	msg := map[string]any{"chat_id": chat, "message_id": parent.Parent, "text": parent.ResolvedCaption, "disable_notification": true}
+	if len(parent.Keyboard) > 0 {
+		msg["suggest_buttons"] = parent.Keyboard
+	}
 	method := "sendText"
 	if len(parent.Images) > 0 {
 		method = "shareGallery"

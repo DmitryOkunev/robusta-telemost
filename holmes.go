@@ -332,7 +332,7 @@ func (s *service) investigate(ctx context.Context, j investigation) (string, err
 	if err != nil {
 		return "analysis_error", err
 	}
-	if _, err = s.bot.publish(ctx, j.chat, text, j.parent, nil); err != nil {
+	if _, err = s.bot.publish(ctx, j.chat, text, j.parent, nil, nil); err != nil {
 		return "publish_error", err
 	}
 	return "posted", nil

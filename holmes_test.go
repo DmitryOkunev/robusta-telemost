@@ -15,6 +15,11 @@ import (
 )
 
 func TestHolmesThread(t *testing.T) {
+	for _, mode := range []string{"command", "button"} {
+		t.Run(mode, func(t *testing.T) { checkHolmesThread(t, mode) })
+	}
+}
+func checkHolmesThread(t *testing.T, mode string) {
 	addr := os.Getenv("TEST_VALKEY_ADDR")
 	if addr == "" {
 		t.Skip("requires disposable Valkey cluster")
@@ -25,6 +30,7 @@ func TestHolmesThread(t *testing.T) {
 	var gateway http.Handler
 	var accessKey string
 	posted := make(chan int64, 2)
+	buttons := make(chan directive, 1)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/select/logsql/query":
@@ -58,7 +64,7 @@ func TestHolmesThread(t *testing.T) {
 				t.Error(err)
 			}
 			var e incidentEvidence
-			if err := json.Unmarshal([]byte(req.Ask), &e); err != nil || e.Alert != "NewUnconfiguredRule" || e.Description != "CPU is high" || e.Logs == nil || e.Logs.Errors != 2 || len(e.Graphs) != 1 || e.Graphs[0].Max != 1 || strings.Contains(req.Ask, "PRIVATE") {
+			if err := json.Unmarshal([]byte(req.Ask), &e); err != nil || e.Alert != "NewUnconfiguredRule" || !strings.HasPrefix(e.Description, "CPU is high") || e.Logs == nil || e.Logs.Errors != 2 || len(e.Graphs) != 1 || e.Graphs[0].Max != 1 || strings.Contains(req.Ask, "PRIVATE") {
 				t.Error("unexpected evidence", req.Ask)
 			}
 			fmt.Fprint(w, `{"analysis":"Проверить метрику"}`)
@@ -68,8 +74,27 @@ func TestHolmesThread(t *testing.T) {
 			if r.Method != http.MethodGet || r.URL.Query().Get("offset") != "0" || r.Header.Get("Authorization") != "OAuth x" {
 				t.Error("unexpected poll request")
 			}
-			fmt.Fprintf(w, `{"updates":[{"update_id":900,"timestamp":%d,"text":"/issuedebug","chat":{"id":"101/0/test_20"}}]}`, time.Now().Unix())
+			if mode == "button" {
+				press := <-buttons
+				body, _ := json.Marshal(press)
+				fmt.Fprintf(w, `{"updates":[{"update_id":%d,"timestamp":%d,"chat":{"id":"1/0/test"},"bot_request":{"server_action":%s}}]}`, time.Now().UnixNano(), time.Now().Unix(), body)
+			} else {
+				fmt.Fprintf(w, `{"updates":[{"update_id":%d,"timestamp":%d,"text":"/issuedebug","chat":{"id":"101/0/test_20"}}]}`, time.Now().UnixNano(), time.Now().Unix())
+			}
 		case "/bot/v1/messages/sendGallery/":
+			if mode == "button" {
+				var keyboard struct{ Buttons [][]cardButton }
+				if err := json.Unmarshal([]byte(r.FormValue("suggest_buttons")), &keyboard); err != nil || len(keyboard.Buttons) != 1 || len(keyboard.Buttons[0]) != 3 {
+					t.Error("missing button row", err)
+					buttons <- directive{}
+				} else {
+					row := keyboard.Buttons[0]
+					if row[0].Directives[0].URI != "https://example.invalid/graph" || row[1].Directives[0].URI != "https://example.invalid/logs" || row[2].Title != "ИИ Анализ" || row[2].Directives[0].Type != "server_action" {
+						t.Error("unexpected button row", row)
+					}
+					buttons <- row[2].Directives[0]
+				}
+			}
 			fmt.Fprint(w, `{"ok":true,"message_id":20,"images":[{"file_id":"f","width":10,"height":10}]}`)
 		case "/bot/v1/messages/sendText/":
 			var v struct {
@@ -106,11 +131,16 @@ func TestHolmesThread(t *testing.T) {
 	f.Fingerprint = fmt.Sprint(time.Now().UnixNano())
 	f.Description = "CPU is high"
 	f.Subject.Annotations = map[string]string{"internal": "PRIVATE"}
+	if mode == "button" {
+		f.Subject.Annotations["dashboard_graph_url"] = "https://example.invalid/graph"
+		f.Subject.Annotations["dashboard_logs_url"] = "https://example.invalid/logs"
+		f.Enrichments[0].Blocks[0].Text = "<https://example.invalid/graph|📈 График> · <https://example.invalid/logs|📋 Логи>"
+	}
 	f.Subject.Namespace = "sample-dev"
 	f.Subject.Labels = map[string]string{"alertname": "NewUnconfiguredRule", "cluster": "one", "namespace": "sample-dev", "observability_profile": "sample-dev", "pod": "pod1"}
 	f.Enrichments[0].Blocks[0].Graph.Data.Series[0].Metric = map[string]string{"job": "CPU"}
 	ctx := context.Background()
-	routes := map[string]string{"dev": "1/0/test"}
+	routes := map[string]string{"dev": "1/0/test", "other": "1/0/other"}
 	if err = s.deliver(ctx, routes["dev"], "dev", f, time.Now()); err != nil {
 		t.Fatal(err)
 	}
