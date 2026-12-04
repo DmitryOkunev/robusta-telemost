@@ -72,6 +72,7 @@ func TestThreadLifecycle(t *testing.T) {
 	const parent = int64(9007199254740993)
 	var mu sync.Mutex
 	var calls []string
+	failDetails := true
 	failReaction := true
 	failEdit := true
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +82,48 @@ func TestThreadLifecycle(t *testing.T) {
 			t.Error("bot auth")
 		}
 		switch r.URL.Path {
+		case "/bot/v1/messages/sendText/":
+			var msg struct {
+				Chat     string `json:"chat_id"`
+				Parent   int64  `json:"message_id"`
+				Thread   int64  `json:"thread_id"`
+				Text     string
+				Keyboard struct {
+					Layout  string
+					Buttons []cardButton
+				} `json:"suggest_buttons"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+				t.Error(err)
+			}
+			switch {
+			case msg.Parent == parent:
+				if msg.Thread != 0 || !strings.HasPrefix(msg.Text, "💼 Example Desk TEST · ✅ resolved · ") || strings.Count(msg.Text, "\n") != 1 {
+					t.Errorf("unexpected resolved header: %q", msg.Text)
+				}
+				if failEdit {
+					failEdit = false
+					http.Error(w, `{"ok":false}`, 503)
+					return
+				}
+				calls = append(calls, msg.Chat+":edit")
+			case msg.Thread == parent:
+				if !strings.Contains(msg.Text, "Длительность: 17 мин 0 с") {
+					t.Errorf("missing resolution summary: %q", msg.Text)
+				}
+				calls = append(calls, msg.Chat+":resolved")
+			default:
+				if msg.Thread != 0 || msg.Parent != 0 || !strings.HasPrefix(msg.Text, "💼 Example Desk TEST · 🔥 firing · ") || strings.Count(msg.Text, "\n") != 1 || strings.Contains(msg.Text, "Deployment logs") {
+					t.Errorf("unexpected firing header: %q", msg.Text)
+				}
+				if msg.Keyboard.Layout != "false" || len(msg.Keyboard.Buttons) != 1 {
+					t.Errorf("unexpected keyboard: %+v", msg.Keyboard)
+				} else if button := msg.Keyboard.Buttons[0]; button.Title != "Ранбук" || len(button.Directives) != 1 || button.Directives[0].URI != "https://runbook.example/guide" {
+					t.Errorf("unexpected runbook button: %+v", button)
+				}
+				calls = append(calls, msg.Chat+":header")
+			}
+			fmt.Fprintf(w, `{"ok":true,"message_id":%d}`, parent)
 		case "/bot/v1/messages/sendGallery/":
 			if err := r.ParseMultipartForm(4 << 20); err != nil {
 				t.Error(err)
@@ -95,45 +138,17 @@ func TestThreadLifecycle(t *testing.T) {
 			if _, err = png.Decode(file); err != nil {
 				t.Error(err)
 			}
-			if !strings.Contains(r.FormValue("text"), "](https://") {
-				t.Error("caption lost link")
+			if r.FormValue("thread_id") != strconv.FormatInt(parent, 10) || !strings.Contains(r.FormValue("text"), "Deployment logs") {
+				t.Errorf("graph and details must be sent to the original thread: %q", r.FormValue("text"))
 			}
-			expected := "💼 Example Desk TEST · 🔥 firing"
-			if r.FormValue("thread_id") != "" {
-				expected = "💼 Example Desk TEST · ✅ resolved"
-				if !strings.Contains(r.FormValue("text"), "Длительность: 17 мин 0 с") {
-					t.Error("missing thread summary")
-				}
-			}
-			if !strings.HasPrefix(r.FormValue("text"), expected) {
-				t.Error("missing project heading or status")
-			}
-			calls = append(calls, r.FormValue("chat_id")+":gallery:"+r.FormValue("thread_id"))
-			fmt.Fprintf(w, `{"ok":true,"message_id":%d,"images":[{"file_id":"original-file","width":1120,"height":480}]}`, parent)
-		case "/bot/v1/messages/shareGallery/":
-			var msg struct {
-				Chat   string `json:"chat_id"`
-				ID     int64  `json:"message_id"`
-				Text   string
-				Images []galleryImage
-			}
-			if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
-				t.Error(err)
+			if failDetails {
+				failDetails = false
+				w.WriteHeader(429)
+				fmt.Fprint(w, `{"ok":false}`)
 				return
 			}
-			if msg.ID != parent || len(msg.Images) != 1 || msg.Images[0].FileID != "original-file" || !strings.HasPrefix(msg.Text, "💼 Example Desk TEST · ✅ resolved") || !strings.Contains(msg.Text, "Deployment logs") {
-				t.Error("parent edit lost caption or original graph")
-			}
-			if !strings.Contains(msg.Text, "Длительность: 17 мин 0 с") {
-				t.Error("missing parent summary")
-			}
-			if failEdit {
-				failEdit = false
-				http.Error(w, `{"ok":false}`, 503)
-				return
-			}
-			calls = append(calls, msg.Chat+":edit")
-			fmt.Fprintf(w, `{"ok":true,"message_id":%d}`, parent)
+			calls = append(calls, r.FormValue("chat_id")+":details")
+			fmt.Fprint(w, `{"ok":true,"message_id":67890}`)
 		case "/bot/v1/messages/sendReaction/":
 			var msg struct {
 				Chat     string `json:"chat_id"`
@@ -167,6 +182,7 @@ func TestThreadLifecycle(t *testing.T) {
 	}
 	f := sample(t)
 	f.Subject.Labels["observability_profile"] = "example-desk-test"
+	f.Subject.Labels["runbook"] = "https://runbook.example/guide"
 	f.Fingerprint = fmt.Sprintf("integration-%d", time.Now().UnixNano())
 	post := func(h http.Handler, route string, f finding) int {
 		payload, _ := json.Marshal(f)
@@ -176,9 +192,10 @@ func TestThreadLifecycle(t *testing.T) {
 		h.ServeHTTP(w, req)
 		return w.Code
 	}
-	first := newHandler()
-	if got := post(first, "dev", f); got != 502 {
-		t.Fatal("reaction failure", got)
+	for _, failure := range []string{"details", "reaction"} {
+		if got := post(newHandler(), "dev", f); got != 502 {
+			t.Fatal(failure+" failure", got)
+		}
 	}
 	second := newHandler()
 	for _, route := range []string{"dev", "test", "dev"} {
@@ -201,7 +218,8 @@ func TestThreadLifecycle(t *testing.T) {
 	if got := post(second, "test", resolved); got != 204 {
 		t.Fatal("second channel", got)
 	}
-	want := "channel-a:gallery:,channel-a:fire,channel-b:gallery:,channel-b:fire,channel-a:gallery:" + strconv.FormatInt(parent, 10) + ",channel-a:edit,channel-a:like,channel-b:gallery:" + strconv.FormatInt(parent, 10) + ",channel-b:edit,channel-b:like"
+	want := "channel-a:header,channel-a:details,channel-a:fire,channel-b:header,channel-b:details,channel-b:fire," +
+		"channel-a:resolved,channel-a:edit,channel-a:like,channel-b:resolved,channel-b:edit,channel-b:like"
 	if strings.Join(calls, ",") != want {
 		t.Fatalf("calls %v", calls)
 	}
@@ -233,6 +251,16 @@ func TestUncertainAndRejectedPosts(t *testing.T) {
 				}
 				if r.URL.Path != "/bot/v1/messages/sendText/" {
 					t.Error(r.URL.Path)
+				}
+				var message struct {
+					Thread int64 `json:"thread_id"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
+					t.Error(err)
+				}
+				if message.Thread != 0 {
+					fmt.Fprint(w, `{"ok":true,"message_id":23456}`)
+					return
 				}
 				n := attempts.Add(1)
 				if n == 1 {
@@ -302,6 +330,45 @@ func TestProjectHeading(t *testing.T) {
 	for profile, want := range map[string]string{"market-dev": "🪙 Market DEV", "example-desk-test": "💼 Example Desk TEST", "example-desk": "💼 Example Desk", "other-dev": "", "marketplace-dev": "", "market-": "", "": ""} {
 		if got := projectHeading(profile, labels); got != want {
 			t.Errorf("profile %q: got %q, want %q", profile, got, want)
+		}
+	}
+}
+
+func TestCompactCard(t *testing.T) {
+	f := finding{Title: "Ошибки источника котировок · TRADINGVIEW_WS", Severity: "LOW", Description: "Details belong in the thread."}
+	f.Subject.Labels = map[string]string{
+		"observability_profile": "cex-dev",
+		"runbook":               "https://runbook.example/guide#recovery",
+	}
+	want := "🪙 CEX DEV · 🔥 firing · LOW\n**Ошибки источника котировок · TRADINGVIEW_WS**"
+	if card := f.header(false, map[string]string{"cex": "🪙 CEX"}); card != want {
+		t.Fatalf("card: %q, want %q", card, want)
+	}
+
+	var keyboard struct {
+		Layout  string
+		Persist bool
+		Buttons []cardButton
+	}
+	if err := json.Unmarshal(compactKeyboard(f, "incident", true), &keyboard); err != nil {
+		t.Fatal(err)
+	}
+	if keyboard.Layout != "false" || !keyboard.Persist || len(keyboard.Buttons) != 2 {
+		t.Fatalf("unexpected keyboard: %+v", keyboard)
+	}
+	ai, runbook := keyboard.Buttons[0], keyboard.Buttons[1]
+	if ai.Title != "ИИ" || len(ai.Directives) != 1 || ai.Directives[0].Name != analyzeAction ||
+		ai.Directives[0].Payload == nil || ai.Directives[0].Payload.Incident != "incident" {
+		t.Fatalf("unexpected AI button: %+v", ai)
+	}
+	if runbook.Title != "Ранбук" || len(runbook.Directives) != 1 ||
+		runbook.Directives[0].Type != "open_uri" || runbook.Directives[0].URI != f.Subject.Labels["runbook"] {
+		t.Fatalf("unexpected runbook button: %+v", runbook)
+	}
+	for _, link := range []string{"", "javascript:alert(1)", "//runbook.example/guide", "https://user@runbook.example/guide"} {
+		f.Subject.Labels["runbook"] = link
+		if compactKeyboard(f, "", false) != nil {
+			t.Fatalf("unexpected keyboard for runbook %q", link)
 		}
 	}
 }

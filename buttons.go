@@ -23,6 +23,26 @@ type cardButton struct {
 	Directives []directive `json:"directives"`
 }
 
+func safeButtonURL(raw string) bool {
+	u, err := url.ParseRequestURI(raw)
+	return err == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https") && u.User == nil
+}
+
+func compactKeyboard(f finding, incident string, analysis bool) json.RawMessage {
+	var buttons []cardButton
+	if analysis {
+		buttons = append(buttons, cardButton{"ИИ", []directive{{Type: "server_action", Name: analyzeAction, Payload: &analysisPayload{Incident: incident}}}})
+	}
+	if runbook := strings.TrimSpace(f.Subject.Labels["runbook"]); safeButtonURL(runbook) {
+		buttons = append(buttons, cardButton{"Ранбук", []directive{{Type: "open_uri", URI: runbook}}})
+	}
+	if len(buttons) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(map[string]any{"layout": "false", "persist": true, "buttons": buttons})
+	return b
+}
+
 // Only promote navigation links already present in the caption. Preserve any
 // other playbook text and URLs unchanged.
 func analysisKeyboard(f finding, caption, incident string) (string, json.RawMessage) {

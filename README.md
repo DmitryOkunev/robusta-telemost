@@ -1,6 +1,6 @@
 # Robusta Telemost
 
-A Go service for sending enriched Robusta Classic Prometheus alerts to Yandex Telemost. It consumes the stock JSON webhook sink. A firing alert opens a conversation with a caption, available PNG graphs and a reaction on the parent. A resolved alert posts in that thread and edits the original caption to ✅ resolved and changes the parent's reaction.
+A Go service for sending enriched Robusta Classic Prometheus alerts to Yandex Telemost. It consumes the stock JSON webhook sink. A firing alert posts a two-line card with the project, status, severity and title. The first reply carries the available PNG graphs, description and observability links. A resolved alert posts the summary in the same thread, updates the parent status to ✅ resolved and changes its reaction.
 
 ## Connect Robusta
 
@@ -34,6 +34,10 @@ Scrape `GET /metrics` for `telemost_delivery_stage_seconds` (stages `webhook_to_
 Use a dedicated Valkey user with key pattern `~telemost:*` and commands `+ping +cluster|slots +cluster|shards +get +set +del +eval`. The service uses a single-key compare-and-set Lua script to claim each outbound post. Configure AOF and a persistent volume for state that must survive a Valkey restart. The current client uses plaintext TCP to Valkey inside the trusted network.
 
 ## Delivery behavior
+
+Set the alert label `runbook` to an HTTP(S) URL to attach a compact «Ранбук»
+button to the parent card. The short «ИИ» button opens the scoped analysis
+workflow when available.
 
 The service accepts opted-in Prometheus findings with the label `robusta=enabled` and groups them by destination chat, source cluster label, fingerprint and normalized start time. A new occurrence of the same alert gets its own thread. Robusta 0.55.0 prefixes resolved titles with `[RESOLVED] `. Its `failure` flag can be true for both states.
 

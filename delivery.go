@@ -29,6 +29,7 @@ type state struct {
 	ButtonChat      string          `json:",omitempty"`
 	Keyboard        json.RawMessage `json:",omitempty"`
 	PublishedMillis int64           `json:",omitempty"`
+	Compact         bool            `json:",omitempty"`
 }
 type service struct {
 	sources                          map[string]projectSource
@@ -101,6 +102,10 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 		if !resolved {
 			return nil
 		}
+	case "details_pending":
+		if resolved {
+			return errConflict
+		}
 	case "root_sent", "reply_sent", "parent_edited":
 	case "":
 		if resolved {
@@ -109,81 +114,29 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 	default:
 		return errConflict
 	}
-	if current.Phase == "" || (resolved && (current.Phase == "open" || current.Phase == "root_sent")) {
-		imgs, err := f.graphs()
+	if current.Phase == "" {
+		current, err = s.openCard(ctx, key, chat, route, fmt.Sprintf("%x", digest), f, received)
 		if err != nil {
 			return err
 		}
-		phase, after := "sending_root", "root_sent"
-		if resolved {
-			phase, after = "sending_reply", "reply_sent"
-		}
-		var details string
-		if resolved {
-			details = s.resolution(ctx, route, f)
-		}
-		claim := current
-		claim.Phase = phase
-		caption := withSummary(f.message(resolved, s.projectLabels), details)
-		baseCaption := limitMessage(caption)
-		var keyboard json.RawMessage
-		if !resolved {
-			if _, eligible := s.captureIncident(route, f, received); eligible {
-				claim.ButtonChat = chat
-				caption, keyboard = analysisKeyboard(f, caption, fmt.Sprintf("%x", digest))
-			}
-		}
-		if err = s.swap(ctx, key, current, claim); err != nil {
-			return err
-		}
-		// sendGallery accepts the PNG upload. Attach interactive controls with a
-		// JSON edit once the parent ID and image references are durable.
-		sendCaption, sendKeyboard := limitMessage(caption), keyboard
-		if len(imgs) > 0 {
-			sendCaption, sendKeyboard = baseCaption, nil
-		}
-		response, err := s.bot.publish(ctx, chat, sendCaption, current.Parent, imgs, sendKeyboard)
-		var rejected rejection
-		if len(sendKeyboard) > 0 && errors.As(err, &rejected) && (rejected.status == 400 || rejected.status == 415) {
-			log.Printf("button row rejected; publishing original alert caption")
-			keyboard = nil
-			response, err = s.bot.publish(ctx, chat, baseCaption, current.Parent, imgs, nil)
-		}
+	}
+	if current.Phase == "details_pending" {
+		current, err = s.postDetails(ctx, key, chat, current, f)
 		if err != nil {
-			if errors.As(err, &rejected) {
-				if restoreErr := s.swap(ctx, key, claim, current); restoreErr != nil {
-					return errors.Join(err, restoreErr)
-				}
-			}
 			return err
 		}
-		posted := current
-		posted.Phase = after
-		posted.PublishedMillis = time.Now().UnixMilli()
-		observeDelay("webhook_to_publish", resolved, received)
-		if resolved && posted.ResolvedCaption != "" {
-			posted.ResolvedCaption = withSummary(posted.ResolvedCaption, details)
-		}
-		if !resolved {
-			posted.Parent = response.MessageID
-			posted.Images = response.Images
-			posted.ResolvedCaption = f.message(true, s.projectLabels)
-			if len(keyboard) > 0 {
-				posted.ButtonChat = chat
-				posted.ResolvedCaption, posted.Keyboard = analysisKeyboard(f, posted.ResolvedCaption, fmt.Sprintf("%x", digest))
-			}
-			posted.ResolvedCaption = limitMessage(posted.ResolvedCaption)
-		}
-		if err = s.swap(ctx, key, claim, posted); err != nil {
+	}
+	if resolved && (current.Phase == "open" || current.Phase == "root_sent") {
+		current, err = s.postResolution(ctx, key, chat, route, current, f, received)
+		if err != nil {
 			return err
 		}
-		current = posted
 	}
 	if current.Phase == "root_sent" && !resolved {
 		if err = s.rememberIncident(ctx, chat, route, current.Parent, f, received); err != nil {
 			return err
 		}
-		if len(current.Images) > 0 && len(current.Keyboard) > 0 {
+		if !current.Compact && len(current.Images) > 0 && len(current.Keyboard) > 0 {
 			caption, _ := analysisKeyboard(f, f.message(false, s.projectLabels), fmt.Sprintf("%x", digest))
 			if err := s.bot.editParent(ctx, chat, current, limitMessage(caption)); err != nil {
 				var rejected rejection
@@ -231,4 +184,105 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 		return err
 	}
 	return nil
+}
+
+// A rejected send is safe to retry. Keep the reservation on an ambiguous
+// result because Telemost may already have posted the message.
+func (s *service) publishReserved(ctx context.Context, key string, current, claim state, send func() (botResponse, error)) (botResponse, error) {
+	if err := s.swap(ctx, key, current, claim); err != nil {
+		return botResponse{}, err
+	}
+	response, err := send()
+	var rejected rejection
+	if errors.As(err, &rejected) {
+		if restoreErr := s.swap(ctx, key, claim, current); restoreErr != nil {
+			return botResponse{}, errors.Join(err, restoreErr)
+		}
+	}
+	return response, err
+}
+
+func (s *service) openCard(ctx context.Context, key, chat, route, incident string, f finding, received time.Time) (state, error) {
+	_, analysis := s.captureIncident(route, f, received)
+	claim := state{Phase: "sending_root", Compact: true}
+	if analysis {
+		claim.ButtonChat = chat
+	}
+	keyboard := compactKeyboard(f, incident, analysis)
+	header := f.header(false, s.projectLabels)
+	response, err := s.publishReserved(ctx, key, state{}, claim, func() (botResponse, error) {
+		response, err := s.bot.publish(ctx, chat, header, 0, nil, keyboard)
+		var rejected rejection
+		if len(keyboard) > 0 && errors.As(err, &rejected) && (rejected.status == 400 || rejected.status == 415) {
+			log.Printf("compact alert buttons rejected: %v", err)
+			keyboard = nil
+			return s.bot.publish(ctx, chat, header, 0, nil, nil)
+		}
+		return response, err
+	})
+	if err != nil {
+		return state{}, err
+	}
+	posted := state{
+		Phase: "details_pending", Parent: response.MessageID, Compact: true,
+		ResolvedCaption: f.header(true, s.projectLabels), Keyboard: keyboard, PublishedMillis: time.Now().UnixMilli(),
+	}
+	if len(keyboard) > 0 {
+		posted.ButtonChat = claim.ButtonChat
+	}
+	observeDelay("webhook_to_publish", false, received)
+	return posted, s.swap(ctx, key, claim, posted)
+}
+
+func (s *service) postDetails(ctx context.Context, key, chat string, current state, f finding) (state, error) {
+	images, err := f.graphs()
+	if err != nil {
+		log.Printf("cannot render alert graphs: %v", err)
+	}
+	details := limitMessage(f.details())
+	posted := current
+	posted.Phase = "root_sent"
+	if details == "" && len(images) == 0 {
+		return posted, s.swap(ctx, key, current, posted)
+	}
+	claim := current
+	claim.Phase = "sending_details"
+	_, err = s.publishReserved(ctx, key, current, claim, func() (botResponse, error) {
+		return s.bot.publish(ctx, chat, details, current.Parent, images, nil)
+	})
+	if err != nil {
+		return state{}, err
+	}
+	return posted, s.swap(ctx, key, claim, posted)
+}
+
+func (s *service) postResolution(ctx context.Context, key, chat, route string, current state, f finding, received time.Time) (state, error) {
+	summary := s.resolution(ctx, route, f)
+	caption := f.header(true, s.projectLabels) + "\n" + summary
+	var images [][]byte
+	if !current.Compact {
+		// Incidents created by older releases keep their original gallery and caption.
+		var err error
+		images, err = f.graphs()
+		if err != nil {
+			return state{}, err
+		}
+		caption = withSummary(f.message(true, s.projectLabels), summary)
+	}
+	claim := current
+	claim.Phase = "sending_reply"
+	_, err := s.publishReserved(ctx, key, current, claim, func() (botResponse, error) {
+		return s.bot.publish(ctx, chat, limitMessage(caption), current.Parent, images, nil)
+	})
+	if err != nil {
+		return state{}, err
+	}
+	posted := current
+	posted.Phase = "reply_sent"
+	posted.PublishedMillis = time.Now().UnixMilli()
+	if !posted.Compact && posted.ResolvedCaption != "" {
+		posted.ResolvedCaption = withSummary(posted.ResolvedCaption, summary)
+	}
+	observeDelay("webhook_to_publish", true, received)
+	return posted, s.swap(ctx, key, claim, posted)
 }

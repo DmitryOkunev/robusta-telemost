@@ -181,7 +181,7 @@ func (s *service) handleCommand(ctx context.Context, routes map[string]string, u
 		if card.ButtonChat == chat && card.Phase == "sending_root" {
 			return errConflict
 		}
-		waitingForContext = card.Phase == "root_sent"
+		waitingForContext = card.Phase == "root_sent" || card.Phase == "details_pending" || card.Phase == "sending_details"
 		if card.ButtonChat != chat || (parent != 0 && parent != card.Parent) {
 			return nil
 		}

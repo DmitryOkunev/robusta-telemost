@@ -61,7 +61,7 @@ func projectHeading(profile string, labels map[string]string) string {
 	return label + " " + strings.ToUpper(profile[split+1:])
 }
 
-func (f finding) message(resolved bool, labels map[string]string) string {
+func (f finding) heading(resolved bool, labels map[string]string) string {
 	status := "🔥 firing"
 	if resolved {
 		status = "✅ resolved"
@@ -69,7 +69,25 @@ func (f finding) message(resolved bool, labels map[string]string) string {
 	if project := projectHeading(f.Subject.Labels["observability_profile"], labels); project != "" {
 		status = project + " · " + status
 	}
-	lines := []string{fmt.Sprintf("%s · %s · **%s**", status, f.Severity, strings.TrimPrefix(f.Title, "[RESOLVED] "))}
+	return status + " · " + f.Severity
+}
+
+func (f finding) title() string {
+	return strings.TrimPrefix(f.Title, "[RESOLVED] ")
+}
+
+func (f finding) header(resolved bool, labels map[string]string) string {
+	first := strings.Join(strings.Fields(f.heading(resolved, labels)), " ")
+	second := strings.Join(strings.Fields(f.title()), " ")
+	return limitMessage(first + "\n**" + second + "**")
+}
+
+func (f finding) message(resolved bool, labels map[string]string) string {
+	return fmt.Sprintf("%s · **%s**", f.heading(resolved, labels), f.title()) + "\n" + f.details()
+}
+
+func (f finding) details() string {
+	var lines []string
 	if f.Subject.Namespace != "" {
 		lines = append(lines, "Namespace: "+f.Subject.Namespace)
 	}
