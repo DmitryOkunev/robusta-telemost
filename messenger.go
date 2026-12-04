@@ -36,6 +36,18 @@ type botResponse struct {
 	Images    []galleryImage `json:"images"`
 }
 
+func (r botResponse) validateGalleryImages(count int) error {
+	if len(r.Images) != count {
+		return errors.New("bot response missing gallery images")
+	}
+	for _, img := range r.Images {
+		if img.FileID == "" || img.Width <= 0 || img.Height <= 0 {
+			return errors.New("bot returned incomplete gallery image")
+		}
+	}
+	return nil
+}
+
 func (b bot) call(ctx context.Context, method, contentType string, body io.Reader) (_ botResponse, callErr error) {
 	resultClass := "transport_error"
 	defer func() { apiCalls.WithLabelValues(method, resultClass).Inc() }()
@@ -91,9 +103,6 @@ func (b bot) publish(ctx context.Context, chat, text string, thread int64, image
 	if thread != 0 {
 		fields["thread_id"] = strconv.FormatInt(thread, 10)
 	}
-	if len(keyboard) > 0 {
-		fields["suggest_buttons"] = string(keyboard)
-	}
 	for k, v := range fields {
 		if err := w.WriteField(k, v); err != nil {
 			return botResponse{}, err
@@ -116,27 +125,27 @@ func (b bot) publish(ctx context.Context, chat, text string, thread int64, image
 	}
 	response, err := b.call(ctx, "sendGallery", w.FormDataContentType(), &buf)
 	if err == nil && thread == 0 {
-		if len(response.Images) != len(images) {
-			return response, errors.New("bot response missing gallery images")
-		}
-		for _, img := range response.Images {
-			if img.FileID == "" || img.Width <= 0 || img.Height <= 0 {
-				return response, errors.New("bot returned incomplete gallery image")
-			}
-		}
+		err = response.validateGalleryImages(len(images))
 	}
 	return response, err
 }
 
 func (b bot) editParent(ctx context.Context, chat string, parent state, caption string) error {
-	msg := map[string]any{"chat_id": chat, "message_id": parent.Parent, "text": caption, "disable_notification": true}
-	if len(parent.Keyboard) > 0 {
-		msg["suggest_buttons"] = parent.Keyboard
+	return b.editMessage(ctx, chat, parent.Parent, 0, caption, parent.Images, parent.Keyboard)
+}
+
+func (b bot) editMessage(ctx context.Context, chat string, messageID, thread int64, caption string, images []galleryImage, keyboard json.RawMessage) error {
+	msg := map[string]any{"chat_id": chat, "message_id": messageID, "text": caption, "disable_notification": true}
+	if len(keyboard) > 0 {
+		msg["suggest_buttons"] = keyboard
+	}
+	if thread != 0 {
+		msg["thread_id"] = thread
 	}
 	method := "sendText"
-	if len(parent.Images) > 0 {
+	if len(images) > 0 {
 		method = "shareGallery"
-		msg["images"] = parent.Images
+		msg["images"] = images
 	} else {
 		msg["disable_preview"] = true
 	}
@@ -145,8 +154,8 @@ func (b bot) editParent(ctx context.Context, chat string, parent state, caption 
 		return err
 	}
 	response, err := b.call(ctx, method, "application/json", bytes.NewReader(data))
-	if err == nil && response.MessageID != parent.Parent {
-		return errors.New("bot returned a different message_id for parent edit")
+	if err == nil && response.MessageID != messageID {
+		return errors.New("bot returned a different message_id for edit")
 	}
 	return err
 }
