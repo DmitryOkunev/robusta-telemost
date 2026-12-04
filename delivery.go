@@ -33,7 +33,15 @@ type state struct {
 	PublishedMillis int64           `json:",omitempty"`
 	Compact         bool            `json:",omitempty"`
 	DetailsMessage  int64           `json:",omitempty"`
+	DetailsEdit     *galleryEdit    `json:",omitempty"`
 }
+
+type galleryEdit struct {
+	Caption  string
+	Images   []galleryImage
+	Keyboard json.RawMessage
+}
+
 type service struct {
 	sources                          map[string]projectSource
 	holmes                           *holmesWorker
@@ -129,12 +137,6 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 			return err
 		}
 	}
-	if resolved && (current.Phase == "open" || current.Phase == "root_sent") {
-		current, err = s.postResolution(ctx, key, chat, route, current, f, received)
-		if err != nil {
-			return err
-		}
-	}
 	if current.Phase == "root_sent" && !resolved {
 		if err = s.rememberIncident(ctx, chat, route, current.Parent, f, received); err != nil {
 			return err
@@ -156,6 +158,30 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 				}
 				current = plain
 			}
+		}
+	}
+	if edit := current.DetailsEdit; current.Phase == "root_sent" && edit != nil {
+		updated := current
+		updated.DetailsEdit = nil
+		err := s.bot.editMessage(ctx, chat, current.DetailsMessage, current.Parent, edit.Caption, edit.Images, edit.Keyboard)
+		if err != nil {
+			var rejected rejection
+			if !errors.As(err, &rejected) || (rejected.status != 400 && rejected.status != 415) {
+				return err
+			}
+			// The initial reply still contains the graphs and navigation links.
+			log.Printf("thread gallery edit rejected: %v", err)
+			updated.ButtonChat = ""
+		}
+		if err := s.swap(ctx, key, current, updated); err != nil {
+			return err
+		}
+		current = updated
+	}
+	if resolved && (current.Phase == "open" || current.Phase == "root_sent") {
+		current, err = s.postResolution(ctx, key, chat, route, current, f, received)
+		if err != nil {
+			return err
 		}
 	}
 	// Version 0.1 stored only the parent ID. Preserve its existing gallery
@@ -256,19 +282,32 @@ func (s *service) postDetails(ctx context.Context, key, chat, route, incident st
 	if analysis {
 		claim.ButtonChat = chat
 	}
+	fallback := limitMessage(strings.TrimSpace(details + "\n" + strings.Join(links, " · ")))
+	details = limitMessage(details)
 	response, err := s.publishReserved(ctx, key, current, claim, func() (botResponse, error) {
-		response, err := s.bot.publish(ctx, chat, limitMessage(details), current.Parent, images, keyboard)
+		if len(images) > 0 {
+			return s.bot.publish(ctx, chat, fallback, current.Parent, images, nil)
+		}
+		response, err := s.bot.publish(ctx, chat, details, current.Parent, nil, keyboard)
 		var rejected rejection
 		if len(keyboard) > 0 && errors.As(err, &rejected) && (rejected.status == 400 || rejected.status == 415) {
 			log.Printf("thread buttons rejected: %v", err)
 			keyboard = nil
-			fallback := strings.TrimSpace(details + "\n" + strings.Join(links, " · "))
-			return s.bot.publish(ctx, chat, limitMessage(fallback), current.Parent, images, nil)
+			return s.bot.publish(ctx, chat, fallback, current.Parent, nil, nil)
 		}
 		return response, err
 	})
 	if err != nil {
 		return state{}, err
+	}
+	if len(images) > 0 && len(keyboard) > 0 {
+		if err := response.validateGalleryImages(len(images)); err != nil {
+			log.Printf("cannot add buttons to thread gallery: %v", err)
+			keyboard = nil
+		} else {
+			posted.DetailsMessage = response.MessageID
+			posted.DetailsEdit = &galleryEdit{Caption: details, Images: response.Images, Keyboard: keyboard}
+		}
 	}
 	if analysis && len(keyboard) > 0 {
 		posted.ButtonChat = chat

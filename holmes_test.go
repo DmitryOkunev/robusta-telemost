@@ -141,8 +141,25 @@ func checkHolmesThread(t *testing.T, mode string) {
 			if thread := r.FormValue("thread_id"); thread != "20" || !strings.Contains(r.FormValue("text"), "CPU is high") {
 				t.Error("initial graph and context must be a reply", thread)
 			}
+			if r.FormValue("suggest_buttons") != "" {
+				t.Error("Telemost rejects buttons in the multipart gallery request")
+			}
+			fmt.Fprint(w, `{"ok":true,"message_id":19,"images":[{"file_id":"fixture-graph","width":1120,"height":480}]}`)
+		case "/bot/v1/messages/shareGallery/":
+			var v struct {
+				Thread   int64           `json:"thread_id"`
+				ID       int64           `json:"message_id"`
+				Text     string          `json:"text"`
+				Keyboard json.RawMessage `json:"suggest_buttons"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
+				t.Error(err)
+			}
+			if v.Thread != 20 || v.ID != 19 {
+				t.Error("wrong gallery reply", v.Thread, v.ID)
+			}
 			if mode == "thread_keyboard" {
-				checkKeyboard([]byte(r.FormValue("suggest_buttons")), r.FormValue("text"))
+				checkKeyboard(v.Keyboard, v.Text)
 			}
 			fmt.Fprint(w, `{"ok":true,"message_id":19}`)
 		case "/bot/v1/messages/sendText/":
