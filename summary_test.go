@@ -32,15 +32,15 @@ func TestResolvedSummary(t *testing.T) {
 	f.EndsAt = f.StartsAt.Add(20 * time.Minute)
 	zone, _ := time.LoadLocation("Europe/Samara")
 	s := service{zone: zone, summary: summarySettings{Profiles: map[string]summaryProfile{"dev": {Namespace: "dev", Cluster: "cluster", Route: "test", URL: backend.URL}}, Signals: map[string]signalSpec{"PVC": {Series: "Free, %", Worst: "min"}}}}
-	summary := s.resolution(context.Background(), "test", f)
+	summary := s.resolution(context.Background(), "test", f, true)
 	for _, piece := range []string{"07:00:00 UTC+04:00", "07:20:00 UTC+04:00", "20 мин 0 с", "Минимум: 2.2%", "при закрытии: 13.0%", "порог: 10%"} {
 		if !strings.Contains(summary, piece) {
 			t.Errorf("missing %s in %s", piece, summary)
 		}
 	}
-	_ = s.resolution(context.Background(), "other", f)
+	_ = s.resolution(context.Background(), "other", f, true)
 	f.EndsAt = time.Time{}
-	if text := s.resolution(context.Background(), "test", f); !strings.Contains(text, "нет данных") {
+	if text := s.resolution(context.Background(), "test", f, true); !strings.Contains(text, "нет данных") {
 		t.Fatal(text)
 	}
 	if calls != 1 {

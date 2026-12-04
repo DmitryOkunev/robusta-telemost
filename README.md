@@ -1,6 +1,6 @@
 # Robusta Telemost
 
-A Go service for sending enriched Robusta Classic Prometheus alerts to Yandex Telemost. It consumes the stock JSON webhook sink. A firing alert opens a conversation with a caption, available PNG graphs and a reaction on the parent. A resolved alert posts in that thread and edits the original caption to ✅ resolved and changes the parent's reaction.
+A Go service for sending enriched Robusta Classic Prometheus alerts to Yandex Telemost. It consumes the stock JSON webhook sink. A firing alert posts a compact card with the project, status, severity, title and start time. The first reply carries the available PNG graphs, description and compact buttons. A resolved alert posts the summary in the same thread, updates the parent to ✅ resolved with the end time, and changes its reaction.
 
 ## Connect Robusta
 
@@ -35,13 +35,18 @@ Use a dedicated Valkey user with key pattern `~telemost:*` and commands `+ping +
 
 ## Delivery behavior
 
+The first reply shows the available «График», «Логи», «ИИ» and «Ранбук»
+buttons in a compact row. The Grafana buttons use the alert's dashboard URL
+annotations. Set `runbook` to an HTTP(S) URL in the alert labels to enable
+«Ранбук».
+
 The service accepts opted-in Prometheus findings with the label `robusta=enabled` and groups them by destination chat, source cluster label, fingerprint and normalized start time. A new occurrence of the same alert gets its own thread. Robusta 0.55.0 prefixes resolved titles with `[RESOLVED] `. Its `failure` flag can be true for both states.
 
 PNG graphs are rendered from the finite samples in Robusta's matrix enrichments. Text blocks carry log links from existing playbooks. Tenant selection stays with those playbooks. Findings with no plottable samples use a text message. The PNG uses a dark background, UTC time labels, a color legend and a marker at the last observed sample. Missing values break the line. Robusta-specific axis formats, threshold overlays and non-graph file attachments are outside this first version.
 
-The webhook responds with HTTP 204 after delivery or a recognized repeat. While an incident is open, Valkey stores the caption for resolution and the references to its original images. Editing the gallery reuses those references even if the resolved event has no graph. Retrying an edit or reaction reuses the parent without posting another reply. Incidents opened with v0.1.0 retain their original captions because their records contain only a message ID. An open thread stays in Valkey until resolution. Closed incidents are remembered for 30 days.
+The webhook responds with HTTP 204 after delivery or a recognized repeat. Valkey stores the parent ID, the first thread delivery state and the reply ID for analysis callbacks. Older gallery incidents retain their attachment references and resolve in place. Retrying an edit or reaction reuses the parent. Closed incidents are remembered for 30 days.
 
-If a post times out, or the process stops between claiming the post and saving its ID, the state remains pending. A replay receives HTTP 409 to prevent a second top-level post. An orphan resolution also receives 409. A bot rejection with an explicit 4xx error permits a replay. Robusta 0.55.0 logs failed webhook calls and has no durable retry queue. Replaying failed deliveries and reconciling uncertain posts currently require operator intervention.
+If a post times out, or the process stops between claiming the post and saving its ID, the state remains pending. A replay receives HTTP 409 to prevent a duplicate card or thread reply. An orphan resolution also receives 409. A bot rejection with an explicit 4xx error permits a replay. Robusta 0.55.0 logs failed webhook calls and has no durable retry queue. Replaying failed deliveries and reconciling uncertain posts currently require operator intervention.
 
 To reconcile, locate the specific `telemost:incident:<digest>` key from the service error log and inspect the chat and the key. Pause deliveries for that incident before editing state. For a confirmed published root, set the phase to `root_sent` with its integer `Parent` message ID and replay. For a confirmed published reply, use `reply_sent` and the original parent ID. If the API definitely rejected the root, remove its reservation. For a definitely rejected reply, restore `open` with the existing parent. A missing item in an incomplete chat history is insufficient evidence to resend.
 
@@ -60,7 +65,7 @@ The integration script starts a disposable Valkey Cluster and uses a local HTTP 
 
 ## Optional on-demand HolmesGPT analysis
 
-Press **ИИ Анализ** under the alert card. The bot acknowledges the request in the original alert thread before contacting HolmesGPT, then posts the result in that thread. When the caption contains the configured graph and logs links, all three buttons appear in one row. The `/issuedebug` command is also accepted in alert threads. Firing alerts only retain the investigation context. New cards on configured routes can be investigated for 30 days, including after they resolve. The investigation uses the alert window. The model and provider credentials belong to Holmes. Set `HOLMES_CONFIG` to a YAML block in the delivery service values. List namespaces that share the same route, cluster and data sources together. Each namespace is also the expected value of the alert label `observability_profile`.
+Press **ИИ** on the first reply in the alert thread. The bot acknowledges the request there before contacting HolmesGPT, then posts the result in the same thread. The `/issuedebug` command is also accepted in alert threads. Firing alerts only retain the investigation context. New cards on configured routes can be investigated for 30 days, including after they resolve. The investigation uses the alert window. The model and provider credentials belong to Holmes. Set `HOLMES_CONFIG` to a YAML block in the delivery service values. List namespaces that share the same route, cluster and data sources together. Each namespace is also the expected value of the alert label `observability_profile`.
 
 ```yaml
 env:
