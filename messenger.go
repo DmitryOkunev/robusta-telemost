@@ -91,6 +91,9 @@ func (b bot) publish(ctx context.Context, chat, text string, thread int64, image
 	if thread != 0 {
 		fields["thread_id"] = strconv.FormatInt(thread, 10)
 	}
+	if len(keyboard) > 0 {
+		fields["suggest_buttons"] = string(keyboard)
+	}
 	for k, v := range fields {
 		if err := w.WriteField(k, v); err != nil {
 			return botResponse{}, err

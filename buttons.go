@@ -28,19 +28,30 @@ func safeButtonURL(raw string) bool {
 	return err == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https") && u.User == nil
 }
 
-func compactKeyboard(f finding, incident string, analysis bool) json.RawMessage {
+func compactKeyboard(f finding, incident string, analysis bool) (json.RawMessage, []string) {
 	var buttons []cardButton
+	var links []string
+	for _, link := range []struct{ title, label, url string }{
+		{"График", "📈 График", f.Subject.Annotations["dashboard_graph_url"]},
+		{"Логи", "📋 Логи", f.Subject.Annotations["dashboard_logs_url"]},
+	} {
+		if safeButtonURL(link.url) {
+			buttons = append(buttons, cardButton{link.title, []directive{{Type: "open_uri", URI: link.url}}})
+			links = append(links, "["+link.label+"]("+link.url+")")
+		}
+	}
 	if analysis {
 		buttons = append(buttons, cardButton{"ИИ", []directive{{Type: "server_action", Name: analyzeAction, Payload: &analysisPayload{Incident: incident}}}})
 	}
 	if runbook := strings.TrimSpace(f.Subject.Labels["runbook"]); safeButtonURL(runbook) {
 		buttons = append(buttons, cardButton{"Ранбук", []directive{{Type: "open_uri", URI: runbook}}})
+		links = append(links, "[Ранбук]("+runbook+")")
 	}
 	if len(buttons) == 0 {
-		return nil
+		return nil, nil
 	}
 	b, _ := json.Marshal(map[string]any{"layout": "false", "persist": true, "buttons": buttons})
-	return b
+	return b, links
 }
 
 // Only promote navigation links already present in the caption. Preserve any

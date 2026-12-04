@@ -178,12 +178,24 @@ func (s *service) handleCommand(ctx context.Context, routes map[string]string, u
 		if err = json.Unmarshal(raw, &card); err != nil {
 			return err
 		}
-		if card.ButtonChat == chat && card.Phase == "sending_root" {
+		if card.ButtonChat != chat {
+			return nil
+		}
+		if card.Phase == "sending_root" {
 			return errConflict
 		}
 		waitingForContext = card.Phase == "root_sent" || card.Phase == "details_pending" || card.Phase == "sending_details"
-		if card.ButtonChat != chat || (parent != 0 && parent != card.Parent) {
-			return nil
+		if parent != 0 && parent != card.Parent {
+			// A callback in the channel may name the reply carrying the button.
+			if u.Chat.ID != chat || u.ThreadID != 0 {
+				return nil
+			}
+			if card.Phase == "sending_details" {
+				return errConflict
+			}
+			if parent != card.DetailsMessage {
+				return nil
+			}
 		}
 		parent = card.Parent
 	}

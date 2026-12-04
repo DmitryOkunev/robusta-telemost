@@ -15,7 +15,7 @@ import (
 )
 
 func TestHolmesThread(t *testing.T) {
-	for _, mode := range []string{"command", "button"} {
+	for _, mode := range []string{"command", "thread_keyboard", "channel_keyboard"} {
 		t.Run(mode, func(t *testing.T) { checkHolmesThread(t, mode) })
 	}
 }
@@ -31,7 +31,44 @@ func checkHolmesThread(t *testing.T, mode string) {
 	var gateway http.Handler
 	var accessKey string
 	posted := make(chan int64, 2)
-	buttons := make(chan directive, 1)
+	actions := make(chan directive, 1)
+	checkKeyboard := func(raw []byte, caption string) {
+		var keyboard struct {
+			Layout  string
+			Persist bool
+			Buttons []cardButton
+		}
+		if err := json.Unmarshal(raw, &keyboard); err != nil {
+			t.Error(err)
+			return
+		}
+		if keyboard.Layout != "false" || !keyboard.Persist || len(keyboard.Buttons) != 4 {
+			t.Errorf("unexpected thread keyboard: %+v", keyboard)
+			return
+		}
+		for i, want := range []struct{ title, uri string }{
+			{"График", "https://example.invalid/graph"},
+			{"Логи", "https://example.invalid/logs"},
+			{"ИИ", ""},
+			{"Ранбук", "https://example.invalid/runbook"},
+		} {
+			b := keyboard.Buttons[i]
+			if b.Title != want.title || len(b.Directives) != 1 {
+				t.Errorf("unexpected button: %+v", b)
+				continue
+			}
+			d := b.Directives[0]
+			if want.uri != "" && (d.Type != "open_uri" || d.URI != want.uri || strings.Contains(caption, want.uri)) {
+				t.Errorf("expected %s URL only on its button", want.title)
+			}
+			if want.title == "ИИ" {
+				if d.Type != "server_action" || d.Name != analyzeAction {
+					t.Errorf("unexpected analysis directive: %+v", d)
+				}
+				actions <- d
+			}
+		}
+	}
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/select/logsql/query":
@@ -68,7 +105,12 @@ func checkHolmesThread(t *testing.T, mode string) {
 				t.Error(err)
 			}
 			var e incidentEvidence
-			if err := json.Unmarshal([]byte(req.Ask), &e); err != nil || e.Alert != "NewUnconfiguredRule" || !strings.HasPrefix(e.Description, "CPU is high") || e.Logs == nil || e.Logs.Errors != 2 || len(e.Graphs) != 1 || e.Graphs[0].Max != 1 || strings.Contains(req.Ask, "PRIVATE") {
+			decErr := json.Unmarshal([]byte(req.Ask), &e)
+			hasExpectedGraph := len(e.Graphs) == 1 && e.Graphs[0].Max == 1
+			if mode == "channel_keyboard" {
+				hasExpectedGraph = len(e.Graphs) == 0
+			}
+			if decErr != nil || e.Alert != "NewUnconfiguredRule" || !strings.HasPrefix(e.Description, "CPU is high") || e.Logs == nil || e.Logs.Errors != 2 || !hasExpectedGraph || strings.Contains(req.Ask, "PRIVATE") {
 				t.Error("unexpected evidence", req.Ask)
 			}
 			fmt.Fprint(w, `{"analysis":"Проверить метрику"}`)
@@ -78,49 +120,54 @@ func checkHolmesThread(t *testing.T, mode string) {
 			if r.Method != http.MethodGet || r.URL.Query().Get("offset") != "0" || r.Header.Get("Authorization") != "OAuth x" {
 				t.Error("unexpected poll request")
 			}
-			if mode == "button" {
-				press := <-buttons
-				body, _ := json.Marshal(press)
-				fmt.Fprintf(w, `{"updates":[{"update_id":%d,"timestamp":%d,"chat":{"id":"1/0/test"},"bot_request":{"server_action":%s}}]}`, time.Now().UnixNano(), time.Now().Unix(), body)
-			} else {
+			switch mode {
+			case "command":
 				fmt.Fprintf(w, `{"updates":[{"update_id":%d,"timestamp":%d,"text":"/issuedebug","chat":{"id":"101/0/test_20"}}]}`, time.Now().UnixNano(), time.Now().Unix())
+			case "thread_keyboard", "channel_keyboard":
+				chat := "101/0/test_20"
+				if mode == "channel_keyboard" {
+					chat = "1/0/test"
+				}
+				var press directive
+				select {
+				case press = <-actions:
+				default:
+					t.Error("analysis button missing from the first reply")
+				}
+				body, _ := json.Marshal(press)
+				fmt.Fprintf(w, `{"updates":[{"update_id":%d,"timestamp":%d,"chat":{"id":%q},"reply_to_message":{"message_id":19},"bot_request":{"server_action":%s}}]}`, time.Now().UnixNano(), time.Now().Unix(), chat, body)
 			}
 		case "/bot/v1/messages/sendGallery/":
 			if thread := r.FormValue("thread_id"); thread != "20" || !strings.Contains(r.FormValue("text"), "CPU is high") {
 				t.Error("initial graph and context must be a reply", thread)
 			}
-			if mode == "button" && !strings.Contains(r.FormValue("text"), "[📈 График](https://example.invalid/graph) · [📋 Логи](https://example.invalid/logs)") {
-				t.Error("dashboard links missing from details")
+			if mode == "thread_keyboard" {
+				checkKeyboard([]byte(r.FormValue("suggest_buttons")), r.FormValue("text"))
 			}
 			fmt.Fprint(w, `{"ok":true,"message_id":19}`)
 		case "/bot/v1/messages/sendText/":
 			var v struct {
 				Thread   int64 `json:"thread_id"`
 				Text     string
-				Keyboard struct {
-					Layout  string
-					Buttons []cardButton
-				} `json:"suggest_buttons"`
+				Keyboard json.RawMessage `json:"suggest_buttons"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
 				t.Error(err)
 			}
 			if v.Thread == 0 {
-				if strings.Count(v.Text, "\n") != 2 || v.Keyboard.Layout != "false" || len(v.Keyboard.Buttons) != 1 ||
-					v.Keyboard.Buttons[0].Title != "ИИ" || len(v.Keyboard.Buttons[0].Directives) != 1 ||
-					v.Keyboard.Buttons[0].Directives[0].Type != "server_action" {
+				if strings.Count(v.Text, "\n") != 2 || len(v.Keyboard) > 0 {
 					t.Errorf("unexpected compact parent: %+v", v)
-					if mode == "button" {
-						buttons <- directive{}
-					}
-				} else if mode == "button" {
-					buttons <- v.Keyboard.Buttons[0].Directives[0]
 				}
 				fmt.Fprint(w, `{"ok":true,"message_id":20}`)
 				return
 			}
 			if v.Thread != 20 {
 				t.Error("unexpected reply thread", v.Thread)
+			}
+			if mode == "channel_keyboard" && strings.Contains(v.Text, "CPU is high") {
+				checkKeyboard(v.Keyboard, v.Text)
+				fmt.Fprint(w, `{"ok":true,"message_id":19}`)
+				return
 			}
 			if v.Text == analysisAcknowledgement {
 				select {
@@ -160,14 +207,20 @@ func checkHolmesThread(t *testing.T, mode string) {
 	f.Fingerprint = fmt.Sprint(time.Now().UnixNano())
 	f.Description = "CPU is high"
 	f.Subject.Annotations = map[string]string{"internal": "PRIVATE"}
-	if mode == "button" {
+	if mode != "command" {
 		f.Subject.Annotations["dashboard_graph_url"] = "https://example.invalid/graph"
 		f.Subject.Annotations["dashboard_logs_url"] = "https://example.invalid/logs"
 		f.Enrichments[0].Blocks[0].Text = "<https://example.invalid/graph|📈 График> · <https://example.invalid/logs|📋 Логи>"
 	}
 	f.Subject.Namespace = "sample-dev"
 	f.Subject.Labels = map[string]string{"alertname": "NewUnconfiguredRule", "cluster": "one", "namespace": "sample-dev", "observability_profile": "sample-dev", "pod": "pod1"}
+	if mode != "command" {
+		f.Subject.Labels["runbook"] = "https://example.invalid/runbook"
+	}
 	f.Enrichments[0].Blocks[0].Graph.Data.Series[0].Metric = map[string]string{"job": "CPU"}
+	if mode == "channel_keyboard" {
+		f.Enrichments[0].Blocks[0].Graph = nil
+	}
 	ctx := context.Background()
 	routes := map[string]string{"dev": "1/0/test", "other": "1/0/other"}
 	if err = s.deliver(ctx, routes["dev"], "dev", f, time.Now()); err != nil {

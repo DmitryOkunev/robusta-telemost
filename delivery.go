@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +32,7 @@ type state struct {
 	Keyboard        json.RawMessage `json:",omitempty"`
 	PublishedMillis int64           `json:",omitempty"`
 	Compact         bool            `json:",omitempty"`
+	DetailsMessage  int64           `json:",omitempty"`
 }
 type service struct {
 	sources                          map[string]projectSource
@@ -115,13 +118,13 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 		return errConflict
 	}
 	if current.Phase == "" {
-		current, err = s.openCard(ctx, key, chat, route, fmt.Sprintf("%x", digest), f, received)
+		current, err = s.openCard(ctx, key, chat, f, received)
 		if err != nil {
 			return err
 		}
 	}
 	if current.Phase == "details_pending" {
-		current, err = s.postDetails(ctx, key, chat, current, f)
+		current, err = s.postDetails(ctx, key, chat, route, fmt.Sprintf("%x", digest), current, f, received)
 		if err != nil {
 			return err
 		}
@@ -161,7 +164,7 @@ func (s *service) deliver(ctx context.Context, chat, route string, f finding, re
 		if err = s.bot.editParent(ctx, chat, current, current.ResolvedCaption); err != nil {
 			return err
 		}
-		edited := state{ButtonChat: current.ButtonChat, Phase: "parent_edited", Parent: current.Parent, PublishedMillis: current.PublishedMillis}
+		edited := state{ButtonChat: current.ButtonChat, Phase: "parent_edited", Parent: current.Parent, PublishedMillis: current.PublishedMillis, DetailsMessage: current.DetailsMessage}
 		if err = s.swap(ctx, key, current, edited); err != nil {
 			return err
 		}
@@ -206,56 +209,70 @@ func (s *service) cardCaption(f finding, resolved bool) string {
 	return limitMessage(f.header(resolved, s.projectLabels) + "\n" + s.incidentTimes(f, resolved))
 }
 
-func (s *service) openCard(ctx context.Context, key, chat, route, incident string, f finding, received time.Time) (state, error) {
-	_, analysis := s.captureIncident(route, f, received)
+func (s *service) openCard(ctx context.Context, key, chat string, f finding, received time.Time) (state, error) {
 	claim := state{Phase: "sending_root", Compact: true}
-	if analysis {
-		claim.ButtonChat = chat
-	}
-	keyboard := compactKeyboard(f, incident, analysis)
-	header := s.cardCaption(f, false)
 	response, err := s.publishReserved(ctx, key, state{}, claim, func() (botResponse, error) {
-		response, err := s.bot.publish(ctx, chat, header, 0, nil, keyboard)
-		var rejected rejection
-		if len(keyboard) > 0 && errors.As(err, &rejected) && (rejected.status == 400 || rejected.status == 415) {
-			log.Printf("compact alert buttons rejected: %v", err)
-			keyboard = nil
-			return s.bot.publish(ctx, chat, header, 0, nil, nil)
-		}
-		return response, err
+		return s.bot.publish(ctx, chat, s.cardCaption(f, false), 0, nil, nil)
 	})
 	if err != nil {
 		return state{}, err
 	}
 	posted := state{
 		Phase: "details_pending", Parent: response.MessageID, Compact: true,
-		Keyboard: keyboard, PublishedMillis: time.Now().UnixMilli(),
-	}
-	if len(keyboard) > 0 {
-		posted.ButtonChat = claim.ButtonChat
+		PublishedMillis: time.Now().UnixMilli(),
 	}
 	observeDelay("webhook_to_publish", false, received)
 	return posted, s.swap(ctx, key, claim, posted)
 }
 
-func (s *service) postDetails(ctx context.Context, key, chat string, current state, f finding) (state, error) {
+func (s *service) postDetails(ctx context.Context, key, chat, route, incident string, current state, f finding, received time.Time) (state, error) {
 	images, err := f.graphs()
 	if err != nil {
 		log.Printf("cannot render alert graphs: %v", err)
 	}
-	details := limitMessage(f.details())
+	_, analysis := s.captureIncident(route, f, received)
+	keyboard, links := compactKeyboard(f, incident, analysis)
+	// Drop duplicate Grafana links from Robusta's enrichment while preserving
+	// other text blocks and links.
+	lines := slices.DeleteFunc(strings.Split(f.details(), "\n"), func(line string) bool {
+		for _, part := range strings.Split(line, " · ") {
+			if !slices.Contains(links, part) {
+				return false
+			}
+		}
+		return true
+	})
+	details := strings.Join(lines, "\n")
+	if details == "" && len(images) == 0 && len(keyboard) > 0 {
+		details = f.title()
+	}
 	posted := current
 	posted.Phase = "root_sent"
-	if details == "" && len(images) == 0 {
+	if details == "" && len(images) == 0 && len(keyboard) == 0 {
 		return posted, s.swap(ctx, key, current, posted)
 	}
 	claim := current
 	claim.Phase = "sending_details"
-	_, err = s.publishReserved(ctx, key, current, claim, func() (botResponse, error) {
-		return s.bot.publish(ctx, chat, details, current.Parent, images, nil)
+	if analysis {
+		claim.ButtonChat = chat
+	}
+	response, err := s.publishReserved(ctx, key, current, claim, func() (botResponse, error) {
+		response, err := s.bot.publish(ctx, chat, limitMessage(details), current.Parent, images, keyboard)
+		var rejected rejection
+		if len(keyboard) > 0 && errors.As(err, &rejected) && (rejected.status == 400 || rejected.status == 415) {
+			log.Printf("thread buttons rejected: %v", err)
+			keyboard = nil
+			fallback := strings.TrimSpace(details + "\n" + strings.Join(links, " · "))
+			return s.bot.publish(ctx, chat, limitMessage(fallback), current.Parent, images, nil)
+		}
+		return response, err
 	})
 	if err != nil {
 		return state{}, err
+	}
+	if analysis && len(keyboard) > 0 {
+		posted.ButtonChat = chat
+		posted.DetailsMessage = response.MessageID
 	}
 	return posted, s.swap(ctx, key, claim, posted)
 }

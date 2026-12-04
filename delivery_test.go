@@ -88,13 +88,13 @@ func TestThreadLifecycle(t *testing.T) {
 				Parent   int64  `json:"message_id"`
 				Thread   int64  `json:"thread_id"`
 				Text     string
-				Keyboard struct {
-					Layout  string
-					Buttons []cardButton
-				} `json:"suggest_buttons"`
+				Keyboard json.RawMessage `json:"suggest_buttons"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
 				t.Error(err)
+			}
+			if len(msg.Keyboard) != 0 {
+				t.Errorf("unexpected buttons outside the first reply: %s", msg.Keyboard)
 			}
 			switch {
 			case msg.Parent == parent:
@@ -116,11 +116,6 @@ func TestThreadLifecycle(t *testing.T) {
 				if msg.Thread != 0 || msg.Parent != 0 || !strings.HasPrefix(msg.Text, "💼 Example Desk TEST · 🔥 firing · ") || strings.Count(msg.Text, "\n") != 2 || !strings.HasSuffix(msg.Text, "\nНачало: 02.01.2026 06:00:00 UTC+03:00") {
 					t.Errorf("unexpected firing header: %q", msg.Text)
 				}
-				if msg.Keyboard.Layout != "false" || len(msg.Keyboard.Buttons) != 1 {
-					t.Errorf("unexpected keyboard: %+v", msg.Keyboard)
-				} else if button := msg.Keyboard.Buttons[0]; button.Title != "Ранбук" || len(button.Directives) != 1 || button.Directives[0].URI != "https://runbook.example/guide" {
-					t.Errorf("unexpected runbook button: %+v", button)
-				}
 				calls = append(calls, msg.Chat+":header")
 			}
 			fmt.Fprintf(w, `{"ok":true,"message_id":%d}`, parent)
@@ -140,6 +135,18 @@ func TestThreadLifecycle(t *testing.T) {
 			}
 			if r.FormValue("thread_id") != strconv.FormatInt(parent, 10) || !strings.Contains(r.FormValue("text"), "Deployment logs") {
 				t.Errorf("graph and details must be sent to the original thread: %q", r.FormValue("text"))
+			}
+			var keyboard struct {
+				Layout  string
+				Buttons []cardButton
+			}
+			if err := json.Unmarshal([]byte(r.FormValue("suggest_buttons")), &keyboard); err != nil {
+				t.Error(err)
+			}
+			if keyboard.Layout != "false" || len(keyboard.Buttons) != 1 {
+				t.Errorf("unexpected thread keyboard: %+v", keyboard)
+			} else if button := keyboard.Buttons[0]; button.Title != "Ранбук" || len(button.Directives) != 1 || button.Directives[0].URI != "https://runbook.example/guide" {
+				t.Errorf("unexpected runbook button: %+v", button)
 			}
 			if failDetails {
 				failDetails = false
@@ -350,7 +357,8 @@ func TestCompactCard(t *testing.T) {
 		Persist bool
 		Buttons []cardButton
 	}
-	if err := json.Unmarshal(compactKeyboard(f, "incident", true), &keyboard); err != nil {
+	data, _ := compactKeyboard(f, "incident", true)
+	if err := json.Unmarshal(data, &keyboard); err != nil {
 		t.Fatal(err)
 	}
 	if keyboard.Layout != "false" || !keyboard.Persist || len(keyboard.Buttons) != 2 {
@@ -367,7 +375,7 @@ func TestCompactCard(t *testing.T) {
 	}
 	for _, link := range []string{"", "javascript:alert(1)", "//runbook.example/guide", "https://user@runbook.example/guide"} {
 		f.Subject.Labels["runbook"] = link
-		if compactKeyboard(f, "", false) != nil {
+		if keyboard, _ := compactKeyboard(f, "", false); len(keyboard) != 0 {
 			t.Fatalf("unexpected keyboard for runbook %q", link)
 		}
 	}
