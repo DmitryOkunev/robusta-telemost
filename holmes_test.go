@@ -86,39 +86,39 @@ func checkHolmesThread(t *testing.T, mode string) {
 				fmt.Fprintf(w, `{"updates":[{"update_id":%d,"timestamp":%d,"text":"/issuedebug","chat":{"id":"101/0/test_20"}}]}`, time.Now().UnixNano(), time.Now().Unix())
 			}
 		case "/bot/v1/messages/sendGallery/":
-			if r.FormValue("suggest_buttons") != "" {
-				t.Error("button row in PNG upload")
+			if thread := r.FormValue("thread_id"); thread != "20" || !strings.Contains(r.FormValue("text"), "CPU is high") {
+				t.Error("initial graph and context must be a reply", thread)
 			}
-			fmt.Fprint(w, `{"ok":true,"message_id":20,"images":[{"file_id":"f","width":10,"height":10}]}`)
-		case "/bot/v1/messages/shareGallery/":
-			var edit struct {
-				ID       int64           `json:"message_id"`
-				Keyboard json.RawMessage `json:"suggest_buttons"`
-				Images   []galleryImage
+			if mode == "button" && !strings.Contains(r.FormValue("text"), "[📈 График](https://example.invalid/graph) · [📋 Логи](https://example.invalid/logs)") {
+				t.Error("dashboard links missing from details")
 			}
-			if err := json.NewDecoder(r.Body).Decode(&edit); err != nil || edit.ID != 20 || len(edit.Images) != 1 || edit.Images[0].FileID != "f" {
-				t.Error("invalid gallery edit", err)
-			}
-			if mode == "button" {
-				var keyboard struct{ Buttons [][]cardButton }
-				if err := json.Unmarshal(edit.Keyboard, &keyboard); err != nil || len(keyboard.Buttons) != 1 || len(keyboard.Buttons[0]) != 3 {
-					t.Error("missing button row", err)
-					buttons <- directive{}
-				} else {
-					row := keyboard.Buttons[0]
-					if row[0].Directives[0].URI != "https://example.invalid/graph" || row[1].Directives[0].URI != "https://example.invalid/logs" || row[2].Title != "ИИ Анализ" || row[2].Directives[0].Type != "server_action" {
-						t.Error("unexpected button row", row)
-					}
-					buttons <- row[2].Directives[0]
-				}
-			}
-			fmt.Fprint(w, `{"ok":true,"message_id":20,"images":[{"file_id":"f","width":10,"height":10}]}`)
+			fmt.Fprint(w, `{"ok":true,"message_id":19}`)
 		case "/bot/v1/messages/sendText/":
 			var v struct {
-				Thread int64 `json:"thread_id"`
-				Text   string
+				Thread   int64 `json:"thread_id"`
+				Text     string
+				Keyboard struct {
+					Layout  string
+					Buttons []cardButton
+				} `json:"suggest_buttons"`
 			}
-			json.NewDecoder(r.Body).Decode(&v)
+			if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
+				t.Error(err)
+			}
+			if v.Thread == 0 {
+				if strings.Count(v.Text, "\n") != 1 || v.Keyboard.Layout != "false" || len(v.Keyboard.Buttons) != 1 ||
+					v.Keyboard.Buttons[0].Title != "ИИ" || len(v.Keyboard.Buttons[0].Directives) != 1 ||
+					v.Keyboard.Buttons[0].Directives[0].Type != "server_action" {
+					t.Errorf("unexpected compact parent: %+v", v)
+					if mode == "button" {
+						buttons <- directive{}
+					}
+				} else if mode == "button" {
+					buttons <- v.Keyboard.Buttons[0].Directives[0]
+				}
+				fmt.Fprint(w, `{"ok":true,"message_id":20}`)
+				return
+			}
 			if v.Thread != 20 {
 				t.Error("unexpected reply thread", v.Thread)
 			}
