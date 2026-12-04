@@ -56,19 +56,34 @@ func withSummary(caption, summary string) string {
 	head, body, _ := strings.Cut(caption, "\n")
 	return limitMessage(strings.TrimSpace(head + "\n" + summary + "\n" + body))
 }
-func (s *service) resolution(ctx context.Context, route string, f finding) string {
+func (s *service) incidentTimes(f finding, resolved bool) string {
 	zone := s.zone
 	if zone == nil {
 		zone = time.UTC
 	}
-	start := f.StartsAt.In(zone)
 	const layout = "02.01.2006 15:04:05 UTC-07:00"
-	text := "Начало: " + start.Format(layout)
-	if f.EndsAt.IsZero() || f.EndsAt.Before(f.StartsAt) {
-		return text + "\nОкончание и длительность: нет данных"
+	text := "Начало: " + f.StartsAt.In(zone).Format(layout)
+	if resolved {
+		end := "нет данных"
+		if f.hasEndTime() {
+			end = f.EndsAt.In(zone).Format(layout)
+		}
+		text += "\nОкончание: " + end
 	}
-	end := f.EndsAt.In(zone)
-	text += "\nОкончание: " + end.Format(layout) + "\nДлительность: " + incidentDuration(end.Sub(start))
+	return text
+}
+
+func (s *service) resolution(ctx context.Context, route string, f finding, includeTimes bool) string {
+	text := "Длительность: нет данных"
+	if f.hasEndTime() {
+		text = "Длительность: " + incidentDuration(f.EndsAt.Sub(f.StartsAt))
+	}
+	if includeTimes {
+		text = s.incidentTimes(f, true) + "\n" + text
+	}
+	if !f.hasEndTime() {
+		return text
+	}
 	l := f.Subject.Labels
 	p, ok := s.summary.Profiles[l["observability_profile"]]
 	if !ok || p.Route != route || p.Namespace != f.Subject.Namespace || p.Namespace != l["namespace"] || p.Cluster != l["cluster"] {

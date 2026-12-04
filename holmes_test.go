@@ -106,7 +106,7 @@ func checkHolmesThread(t *testing.T, mode string) {
 				t.Error(err)
 			}
 			if v.Thread == 0 {
-				if strings.Count(v.Text, "\n") != 1 || v.Keyboard.Layout != "false" || len(v.Keyboard.Buttons) != 1 ||
+				if strings.Count(v.Text, "\n") != 2 || v.Keyboard.Layout != "false" || len(v.Keyboard.Buttons) != 1 ||
 					v.Keyboard.Buttons[0].Title != "ИИ" || len(v.Keyboard.Buttons[0].Directives) != 1 ||
 					v.Keyboard.Buttons[0].Directives[0].Type != "server_action" {
 					t.Errorf("unexpected compact parent: %+v", v)

@@ -72,6 +72,10 @@ func (f finding) heading(resolved bool, labels map[string]string) string {
 	return status + " · " + f.Severity
 }
 
+func (f finding) hasEndTime() bool {
+	return !f.EndsAt.IsZero() && !f.EndsAt.Before(f.StartsAt)
+}
+
 func (f finding) title() string {
 	return strings.TrimPrefix(f.Title, "[RESOLVED] ")
 }

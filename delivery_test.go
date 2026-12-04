@@ -98,7 +98,7 @@ func TestThreadLifecycle(t *testing.T) {
 			}
 			switch {
 			case msg.Parent == parent:
-				if msg.Thread != 0 || !strings.HasPrefix(msg.Text, "💼 Example Desk TEST · ✅ resolved · ") || strings.Count(msg.Text, "\n") != 1 {
+				if msg.Thread != 0 || !strings.HasPrefix(msg.Text, "💼 Example Desk TEST · ✅ resolved · ") || strings.Count(msg.Text, "\n") != 3 || !strings.HasSuffix(msg.Text, "\nНачало: 02.01.2026 06:00:00 UTC+03:00\nОкончание: 02.01.2026 06:17:00 UTC+03:00") {
 					t.Errorf("unexpected resolved header: %q", msg.Text)
 				}
 				if failEdit {
@@ -108,12 +108,12 @@ func TestThreadLifecycle(t *testing.T) {
 				}
 				calls = append(calls, msg.Chat+":edit")
 			case msg.Thread == parent:
-				if !strings.Contains(msg.Text, "Длительность: 17 мин 0 с") {
+				if !strings.Contains(msg.Text, "Длительность: 17 мин 0 с") || strings.Contains(msg.Text, "Начало:") || strings.Contains(msg.Text, "Окончание:") {
 					t.Errorf("missing resolution summary: %q", msg.Text)
 				}
 				calls = append(calls, msg.Chat+":resolved")
 			default:
-				if msg.Thread != 0 || msg.Parent != 0 || !strings.HasPrefix(msg.Text, "💼 Example Desk TEST · 🔥 firing · ") || strings.Count(msg.Text, "\n") != 1 || strings.Contains(msg.Text, "Deployment logs") {
+				if msg.Thread != 0 || msg.Parent != 0 || !strings.HasPrefix(msg.Text, "💼 Example Desk TEST · 🔥 firing · ") || strings.Count(msg.Text, "\n") != 2 || !strings.HasSuffix(msg.Text, "\nНачало: 02.01.2026 06:00:00 UTC+03:00") {
 					t.Errorf("unexpected firing header: %q", msg.Text)
 				}
 				if msg.Keyboard.Layout != "false" || len(msg.Keyboard.Buttons) != 1 {
@@ -178,7 +178,7 @@ func TestThreadLifecycle(t *testing.T) {
 	newHandler := func() http.Handler {
 		db := redis.NewClusterClient(&redis.ClusterOptions{Addrs: []string{addr}, Protocol: 2, Username: os.Getenv("TEST_VALKEY_USER"), Password: os.Getenv("TEST_VALKEY_PASSWORD"), DisableIdentity: true})
 		t.Cleanup(func() { db.Close() })
-		return handler(&service{projectLabels: map[string]string{"example-desk": "💼 Example Desk"}, db: db, bot: bot{api.URL, "fixture", api.Client()}, firingReaction: "fire", resolvedReaction: "like"}, map[string]string{"dev": "channel-a", "test": "channel-b"}, "key")
+		return handler(&service{zone: time.FixedZone("MSK", 3*3600), projectLabels: map[string]string{"example-desk": "💼 Example Desk"}, db: db, bot: bot{api.URL, "fixture", api.Client()}, firingReaction: "fire", resolvedReaction: "like"}, map[string]string{"dev": "channel-a", "test": "channel-b"}, "key")
 	}
 	f := sample(t)
 	f.Subject.Labels["observability_profile"] = "example-desk-test"

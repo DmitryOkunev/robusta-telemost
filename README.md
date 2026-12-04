@@ -1,6 +1,6 @@
 # Robusta Telemost
 
-A Go service for sending enriched Robusta Classic Prometheus alerts to Yandex Telemost. It consumes the stock JSON webhook sink. A firing alert posts a two-line card with the project, status, severity and title. The first reply carries the available PNG graphs, description and observability links. A resolved alert posts the summary in the same thread, updates the parent status to ✅ resolved and changes its reaction.
+A Go service for sending enriched Robusta Classic Prometheus alerts to Yandex Telemost. It consumes the stock JSON webhook sink. A firing alert posts a compact card with the project, status, severity, title and start time. The first reply carries the available PNG graphs, description and observability links. A resolved alert posts the summary in the same thread, updates the parent to ✅ resolved with the end time, and changes its reaction.
 
 ## Connect Robusta
 

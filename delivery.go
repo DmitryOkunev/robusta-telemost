@@ -202,6 +202,10 @@ func (s *service) publishReserved(ctx context.Context, key string, current, clai
 	return response, err
 }
 
+func (s *service) cardCaption(f finding, resolved bool) string {
+	return limitMessage(f.header(resolved, s.projectLabels) + "\n" + s.incidentTimes(f, resolved))
+}
+
 func (s *service) openCard(ctx context.Context, key, chat, route, incident string, f finding, received time.Time) (state, error) {
 	_, analysis := s.captureIncident(route, f, received)
 	claim := state{Phase: "sending_root", Compact: true}
@@ -209,7 +213,7 @@ func (s *service) openCard(ctx context.Context, key, chat, route, incident strin
 		claim.ButtonChat = chat
 	}
 	keyboard := compactKeyboard(f, incident, analysis)
-	header := f.header(false, s.projectLabels)
+	header := s.cardCaption(f, false)
 	response, err := s.publishReserved(ctx, key, state{}, claim, func() (botResponse, error) {
 		response, err := s.bot.publish(ctx, chat, header, 0, nil, keyboard)
 		var rejected rejection
@@ -225,7 +229,7 @@ func (s *service) openCard(ctx context.Context, key, chat, route, incident strin
 	}
 	posted := state{
 		Phase: "details_pending", Parent: response.MessageID, Compact: true,
-		ResolvedCaption: f.header(true, s.projectLabels), Keyboard: keyboard, PublishedMillis: time.Now().UnixMilli(),
+		Keyboard: keyboard, PublishedMillis: time.Now().UnixMilli(),
 	}
 	if len(keyboard) > 0 {
 		posted.ButtonChat = claim.ButtonChat
@@ -257,7 +261,7 @@ func (s *service) postDetails(ctx context.Context, key, chat string, current sta
 }
 
 func (s *service) postResolution(ctx context.Context, key, chat, route string, current state, f finding, received time.Time) (state, error) {
-	summary := s.resolution(ctx, route, f)
+	summary := s.resolution(ctx, route, f, !current.Compact)
 	caption := f.header(true, s.projectLabels) + "\n" + summary
 	var images [][]byte
 	if !current.Compact {
@@ -280,7 +284,9 @@ func (s *service) postResolution(ctx context.Context, key, chat, route string, c
 	posted := current
 	posted.Phase = "reply_sent"
 	posted.PublishedMillis = time.Now().UnixMilli()
-	if !posted.Compact && posted.ResolvedCaption != "" {
+	if posted.Compact {
+		posted.ResolvedCaption = s.cardCaption(f, true)
+	} else if posted.ResolvedCaption != "" {
 		posted.ResolvedCaption = withSummary(posted.ResolvedCaption, summary)
 	}
 	observeDelay("webhook_to_publish", true, received)
