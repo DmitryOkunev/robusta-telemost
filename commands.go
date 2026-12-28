@@ -218,10 +218,8 @@ func (s *service) handleCommand(ctx context.Context, routes map[string]string, u
 	if err := json.Unmarshal([]byte(value), &incident); err != nil {
 		return err
 	}
-	profile := s.summary.Profiles[incident.Profile]
 	source, enabled := s.holmes.config.Profiles[incident.Profile]
-	if !enabled || routes[incident.Route] != chat || profile.Route != incident.Route ||
-		profile.Cluster != incident.Evidence.Cluster || profile.Namespace != incident.Evidence.Namespace {
+	if !enabled || routes[incident.Route] != chat || !s.matchesScope(incident.Profile, incident.Route, incident.Evidence.Cluster, incident.Evidence.Namespace) {
 		log.Printf("issuedebug update=%d parent=%d ignored: profile mismatch", u.ID, parent)
 		return nil
 	}

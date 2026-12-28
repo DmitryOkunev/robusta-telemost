@@ -96,3 +96,40 @@ Every routed firing alert in a configured profile qualifies, including alerts wi
 For interactive investigation, configure the native Holmes HTTP toolset with the sink host, method `POST`, and paths `/v1/observability/logs`, `/v1/observability/names`, and `/v1/observability/metrics`. Set its `config.extra_headers.X-Holmes-Query-Key` to `{{ request_context.headers['X-Holmes-Query-Key'] }}`. Each operation accepts a JSON object with a single `query` string for a LogsQL row filter, metric selector or MetricsQL expression respectively. The service issues a short-lived key for each investigation, selects the configured sources, and adds cluster and namespace filters on the backend. Raw log excerpts and metric results returned by these tools enter the model context.
 
 Command handling requires Messenger polling to be enabled for the bot. A bot with a configured Messenger webhook does not receive new updates through polling. The bot accepts commands only for recorded cards in configured chats, rechecks the stored alert scope before querying Holmes, and deduplicates Messenger updates in Valkey. Check `telemost_holmes_investigations_total` for analysis and delivery outcomes. An empty configuration or `{"enabled":false}` disables command polling and analysis.
+
+### Infrastructure routes
+
+For a trusted infrastructure channel that serves multiple namespaces, set
+an explicit infrastructure profile in `OBSERVABILITY_PROFILES_FILE`. Keep
+the profile name equal to the alert's `observability_profile` label.
+
+```yaml
+profiles:
+  example-infra:
+    route: ops
+    cluster: example
+    infrastructure:
+      grafana: https://grafana.example.org
+      orgId: 2
+      metricsUid: metrics
+      logsUid: logs
+    metrics:
+      url: http://metrics.example.org/select/1/prometheus
+    logs:
+      url: http://logs.example.org
+      accountID: "1"
+      projectID: "0"
+```
+
+This opt-in profile accepts any valid Kubernetes namespace on that cluster
+and route. Only use it when the channel is trusted for all those namespaces.
+The subject and namespace label must match. The query service pins reads
+to the original namespace. Without a namespace, analysis uses the finding
+and graph evidence only. No log counts or query key are requested.
+
+Missing dashboard annotations fall back to Grafana Explore for the hour
+ending at receipt. The graph uses the graph block query when available,
+otherwise the ALERTS series. Logs use cluster and available namespace and
+pod labels. Grafana applies the viewer's own permissions. Reload the service
+after changing the profiles file. The AI action also requires enabled Holmes
+and a single polling consumer for the bot.

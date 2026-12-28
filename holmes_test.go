@@ -15,7 +15,7 @@ import (
 )
 
 func TestHolmesThread(t *testing.T) {
-	for _, mode := range []string{"command", "thread_keyboard", "channel_keyboard"} {
+	for _, mode := range []string{"command", "thread_keyboard", "channel_keyboard", "infra_keyboard"} {
 		t.Run(mode, func(t *testing.T) { checkHolmesThread(t, mode) })
 	}
 }
@@ -123,7 +123,7 @@ func checkHolmesThread(t *testing.T, mode string) {
 			switch mode {
 			case "command":
 				fmt.Fprintf(w, `{"updates":[{"update_id":%d,"timestamp":%d,"text":"/issuedebug","chat":{"id":"101/0/test_20"}}]}`, time.Now().UnixNano(), time.Now().Unix())
-			case "thread_keyboard", "channel_keyboard":
+			case "thread_keyboard", "channel_keyboard", "infra_keyboard":
 				chat := "101/0/test_20"
 				if mode == "channel_keyboard" {
 					chat = "1/0/test"
@@ -158,7 +158,7 @@ func checkHolmesThread(t *testing.T, mode string) {
 			if v.Thread != 20 || v.ID != 19 {
 				t.Error("wrong gallery reply", v.Thread, v.ID)
 			}
-			if mode == "thread_keyboard" {
+			if mode == "thread_keyboard" || mode == "infra_keyboard" {
 				checkKeyboard(v.Keyboard, v.Text)
 			}
 			fmt.Fprint(w, `{"ok":true,"message_id":19}`)
@@ -214,6 +214,13 @@ func checkHolmesThread(t *testing.T, mode string) {
 		Metrics: metricsSource{URL: backend.URL + "/select/9/prometheus"},
 		Logs:    logSource{URL: backend.URL, AccountID: "1", ProjectID: "0"},
 	}}
+	if mode == "infra_keyboard" {
+		src := sources["sample-dev"]
+		src.Infrastructure = &infrastructure{Grafana: "https://grafana.example", OrgID: 2, MetricsUID: "vm", LogsUID: "vl"}
+		src.Namespace = ""
+		sources = map[string]projectSource{"infra": src}
+		cfg.Profiles = map[string]summaryProfile{"infra": {Route: "dev", Cluster: "one", fromAlert: true}}
+	}
 	h, err := newHolmes(holmesConfig{Enabled: true, Endpoint: backend.URL}, cfg, sources)
 	if err != nil {
 		t.Fatal(err)
@@ -232,6 +239,9 @@ func checkHolmesThread(t *testing.T, mode string) {
 	f.Subject.Namespace = "sample-dev"
 	f.Subject.Labels = map[string]string{"alertname": "NewUnconfiguredRule", "cluster": "one", "namespace": "sample-dev", "observability_profile": "sample-dev", "pod": "pod1"}
 	if mode != "command" {
+		if mode == "infra_keyboard" {
+			f.Subject.Labels["observability_profile"] = "infra"
+		}
 		f.Subject.Labels["runbook"] = "https://example.invalid/runbook"
 	}
 	f.Enrichments[0].Blocks[0].Graph.Data.Series[0].Metric = map[string]string{"job": "CPU"}
