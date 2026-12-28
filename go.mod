@@ -8,7 +8,7 @@ require (
 	github.com/prometheus/client_golang v1.23.2
 	github.com/redis/go-redis/v9 v9.24.0
 	go.yaml.in/yaml/v2 v2.4.2
-	golang.org/x/image v0.18.0
+	golang.org/x/image v0.45.0
 )
 
 require (
