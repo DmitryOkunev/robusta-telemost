@@ -42,6 +42,7 @@ type metricsSource struct {
 	Auth sourceAuth
 }
 type projectSource struct {
+	Infrastructure            *infrastructure
 	Cluster, Namespace, Route string
 	Metrics                   metricsSource
 	Logs                      logSource
@@ -88,6 +89,11 @@ func loadSources(path string, groups []sourceGroup, summary *summarySettings) (m
 		if _, exists := summary.Profiles[name]; exists {
 			return nil, fmt.Errorf("profile %q already defined in INCIDENT_METRICS", name)
 		}
+		if i := p.Infrastructure; i != nil {
+			if p.Namespace != "" || !httpEndpoint(i.Grafana) || i.OrgID < 1 || i.MetricsUID == "" || i.LogsUID == "" {
+				return nil, fmt.Errorf("invalid infrastructure profile %q", name)
+			}
+		}
 		if !httpEndpoint(p.Metrics.URL) || !httpEndpoint(p.Logs.URL) {
 			return nil, fmt.Errorf("invalid source URL in profile %q", name)
 		}
@@ -106,7 +112,7 @@ func loadSources(path string, groups []sourceGroup, summary *summarySettings) (m
 				return nil, fmt.Errorf("profile %q: %w", name, err)
 			}
 		}
-		summary.Profiles[name] = summaryProfile{Namespace: p.Namespace, Cluster: p.Cluster, Route: p.Route, URL: p.Metrics.URL, Auth: p.Metrics.Auth}
+		summary.Profiles[name] = summaryProfile{fromAlert: p.Infrastructure != nil, Namespace: p.Namespace, Cluster: p.Cluster, Route: p.Route, URL: p.Metrics.URL, Auth: p.Metrics.Auth}
 	}
 	return file.Profiles, nil
 }

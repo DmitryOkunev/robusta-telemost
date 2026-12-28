@@ -217,14 +217,14 @@ func (s *service) captureIncident(route string, f finding, received time.Time) (
 	_, enabled := h.config.Profiles[profile]
 	p := s.summary.Profiles[profile]
 	alert := l["alertname"]
-	if !enabled || alert == "" || p.Route != route || p.Namespace != f.Subject.Namespace || p.Namespace != l["namespace"] || p.Cluster != l["cluster"] {
+	if !enabled || alert == "" || f.Subject.Namespace != l["namespace"] || !s.matchesScope(profile, route, l["cluster"], l["namespace"]) {
 		return incidentContext{}, false
 	}
 	keys := append([]string{"cluster", "namespace", "pod", "container", "persistentvolumeclaim"}, h.config.ContextLabels...)
 	graphs, truncated := readings(f, s.summary.Signals[alert], keys)
 	ev := incidentEvidence{
 		Alert: alert, Title: evidenceText(f.Title, 384), Description: evidenceText(f.Description, 1600), Severity: evidenceText(f.Severity, 64),
-		Cluster: p.Cluster, Namespace: p.Namespace, Pod: l["pod"], Container: l["container"], PVC: l["persistentvolumeclaim"],
+		Cluster: p.Cluster, Namespace: l["namespace"], Pod: l["pod"], Container: l["container"], PVC: l["persistentvolumeclaim"],
 		Labels: contextLabels(l, h.config.ContextLabels), Started: f.StartsAt.UTC(), Observed: received.UTC(), Graphs: graphs, GraphsTruncated: truncated,
 	}
 	return incidentContext{Profile: profile, Route: route, Evidence: ev}, true
@@ -305,14 +305,16 @@ func (h *holmesWorker) analyze(ctx context.Context, ev incidentEvidence, queryKe
 	return limitMessage(a), nil
 }
 func (s *service) investigate(ctx context.Context, j investigation) (string, error) {
-	counts, err := s.holmes.logs(ctx, j)
-	if err != nil {
-		investigations.WithLabelValues("logs_unavailable").Inc()
-	} else {
-		j.evidence.Logs = counts
+	if j.evidence.Namespace != "" {
+		counts, err := s.holmes.logs(ctx, j)
+		if err != nil {
+			investigations.WithLabelValues("logs_unavailable").Inc()
+		} else {
+			j.evidence.Logs = counts
+		}
 	}
 	var queryKey string
-	if _, enabled := s.sources[j.profile]; enabled {
+	if _, enabled := s.sources[j.profile]; enabled && j.evidence.Namespace != "" {
 		queryKey = rand.Text()
 		scope := queryScope{Profile: j.profile, Namespace: j.evidence.Namespace, Cluster: j.evidence.Cluster, Route: s.sources[j.profile].Route, Observed: j.evidence.Observed}
 		value, err := json.Marshal(scope)

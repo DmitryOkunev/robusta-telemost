@@ -257,7 +257,7 @@ func (s *service) postDetails(ctx context.Context, key, chat, route, incident st
 		log.Printf("cannot render alert graphs: %v", err)
 	}
 	_, analysis := s.captureIncident(route, f, received)
-	keyboard, links := compactKeyboard(f, incident, analysis)
+	keyboard, links := compactKeyboard(s.navigation(route, f, received), incident, analysis)
 	// Drop duplicate Grafana links from Robusta's enrichment while preserving
 	// other text blocks and links.
 	lines := slices.DeleteFunc(strings.Split(f.details(), "\n"), func(line string) bool {

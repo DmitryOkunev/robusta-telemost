@@ -16,6 +16,7 @@ import (
 )
 
 type summaryProfile struct {
+	fromAlert                      bool
 	Namespace, Cluster, Route, URL string
 	Auth                           sourceAuth `json:"-"`
 }
@@ -28,7 +29,7 @@ type summarySettings struct {
 func (c summarySettings) validate(routes map[string]string) error {
 	for k, p := range c.Profiles {
 		u, err := url.Parse(p.URL)
-		if k == "" || p.Namespace == "" || p.Cluster == "" || routes[p.Route] == "" || err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		if k == "" || (p.Namespace == "" && !p.fromAlert) || p.Cluster == "" || routes[p.Route] == "" || err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			return fmt.Errorf("invalid summary profile %q", k)
 		}
 	}
@@ -86,7 +87,7 @@ func (s *service) resolution(ctx context.Context, route string, f finding, inclu
 	}
 	l := f.Subject.Labels
 	p, ok := s.summary.Profiles[l["observability_profile"]]
-	if !ok || p.Route != route || p.Namespace != f.Subject.Namespace || p.Namespace != l["namespace"] || p.Cluster != l["cluster"] {
+	if !ok || p.fromAlert || p.Route != route || p.Namespace != f.Subject.Namespace || p.Namespace != l["namespace"] || p.Cluster != l["cluster"] {
 		return text
 	}
 	signal, ok := s.summary.Signals[l["alertname"]]

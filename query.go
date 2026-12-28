@@ -42,10 +42,11 @@ func (s *service) queryObservability(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, ok := s.sources[scope.Profile]
-	if !ok || scope.Cluster != p.Cluster || scope.Namespace != p.Namespace || scope.Route != p.Route {
+	if !ok || scope.Namespace == "" || !s.matchesScope(scope.Profile, scope.Route, scope.Cluster, scope.Namespace) {
 		http.Error(w, "profile changed", http.StatusForbidden)
 		return
 	}
+	p.Namespace = scope.Namespace
 	var input struct{ Query string }
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	dec.DisallowUnknownFields()
